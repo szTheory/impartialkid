@@ -4,6 +4,9 @@ project(impartialkid VERSION 0.1.0 LANGUAGES C)
 
 include(CTest)
 
+option(IMPARTIALKID_ENABLE_LIBFUTURO
+    "Build the pinned libfuturo profile integration" OFF)
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
@@ -28,6 +31,10 @@ ik_enable_warnings(impartialkid-diagnostic)
 add_executable(diagnostic_devices tests/diagnostic_devices.c)
 target_link_libraries(diagnostic_devices PRIVATE impartialkid_machine)
 ik_enable_warnings(diagnostic_devices)
+
+if(IMPARTIALKID_ENABLE_LIBFUTURO)
+    include(cmake/libfuturo.cmake)
+endif()
 
 set(IK_MUTANT_DIR "${CMAKE_CURRENT_BINARY_DIR}/negative-control")
 set(IK_MUTANT_SOURCE "${IK_MUTANT_DIR}/machine.c")
@@ -84,4 +91,43 @@ if(BUILD_TESTING)
     )
     set_tests_properties(machine_rule_negative_control PROPERTIES
         DEPENDS "diagnostic_devices")
+
+    if(IMPARTIALKID_ENABLE_LIBFUTURO)
+        set(IK_REQUIRED_LIBFUTURO_TESTS
+            libfuturo_source libfuturo_relocated libfuturo_content_contract)
+        string(REPLACE ";" "\n" IK_REQUIRED_LIBFUTURO_TESTS_LINES
+            "${IK_REQUIRED_LIBFUTURO_TESTS}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/required-libfuturo-tests.txt"
+            "${IK_REQUIRED_LIBFUTURO_TESTS_LINES}\n")
+
+        add_executable(libfuturo_source tests/libfuturo_consumer/main.c)
+        target_link_libraries(libfuturo_source PRIVATE libfuturo::libfuturo)
+        ik_enable_warnings(libfuturo_source)
+        add_dependencies(libfuturo_source impartialkid_fixture)
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+        add_test(NAME libfuturo_source
+            COMMAND libfuturo_source "${IK_FIXTURE}"
+                "${CMAKE_CURRENT_BINARY_DIR}/tests/libfuturo-source.result")
+
+        add_test(NAME libfuturo_relocated
+            COMMAND "${CMAKE_COMMAND}"
+                "-DCMAKE_COMMAND=${CMAKE_COMMAND}"
+                "-DSDK_BINARY_DIR=${CMAKE_BINARY_DIR}/libfuturo-build"
+                "-DSDK_SOURCE_DIR=${CMAKE_BINARY_DIR}/libfuturo-source"
+                "-DCONSUMER_SOURCE_DIR=${CMAKE_SOURCE_DIR}/tests/libfuturo_consumer"
+                "-DPROJECT_FIXTURE=${IK_FIXTURE}"
+                "-DSOURCE_RESULT=${CMAKE_CURRENT_BINARY_DIR}/tests/libfuturo-source.result"
+                "-DRELOCATION_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/tests/libfuturo-relocated-run"
+                "-DRELOCATION_EVIDENCE=${CMAKE_CURRENT_BINARY_DIR}/libfuturo-package-resolution.txt"
+                "-DPLAN_BUILD_DIR=${CMAKE_BINARY_DIR}"
+                -P "${CMAKE_SOURCE_DIR}/tests/libfuturo_relocated.cmake")
+
+        add_executable(libfuturo_content_contract
+            tests/libfuturo_content_contract.c)
+        target_link_libraries(libfuturo_content_contract PRIVATE libfuturo::libfuturo)
+        ik_enable_warnings(libfuturo_content_contract)
+        add_dependencies(libfuturo_content_contract impartialkid_fixture)
+        add_test(NAME libfuturo_content_contract
+            COMMAND libfuturo_content_contract "${IK_FIXTURE}")
+    endif()
 endif()
