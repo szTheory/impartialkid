@@ -130,7 +130,7 @@ reset/replay. The diagnostic profile retains its existing 128 × 64,
 
 Each hand is a separate libretro joypad port. Both ports map D-pad directions
 to movement, L/R to counter-clockwise/clockwise, and A/B to pull/push.
-Port 0 also maps L2 to TIME, Select to MODE, R2 to HOLD and Start to START.
+Port 0 also maps L2 to TIME, R2 to HOLD, Select to MODE and Start to START.
 Static `RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS` entries label every action so
 the frontend can remap them. A disconnected hand stops polling only that port;
 the other controller and panel remain independent. The native API receives a

@@ -600,8 +600,8 @@ static int run_channel_f_no_content(const char *production_path,
             {1u, RETRO_DEVICE_ID_JOYPAD_A, 1u, 0x40u},
             {1u, RETRO_DEVICE_ID_JOYPAD_B, 1u, 0x80u},
             {0u, RETRO_DEVICE_ID_JOYPAD_L2, 2u, 0x01u},
-            {0u, RETRO_DEVICE_ID_JOYPAD_SELECT, 2u, 0x02u},
-            {0u, RETRO_DEVICE_ID_JOYPAD_R2, 2u, 0x04u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_R2, 2u, 0x02u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_SELECT, 2u, 0x04u},
             {0u, RETRO_DEVICE_ID_JOYPAD_START, 2u, 0x08u}
         };
         size_t input_index;

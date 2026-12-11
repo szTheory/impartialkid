@@ -124,22 +124,18 @@ if(BUILD_TESTING)
 
     set(IK_MUTANT_DIR "${CMAKE_CURRENT_BINARY_DIR}/negative-control")
     set(IK_MUTANT_SOURCE "${IK_MUTANT_DIR}/machine.c")
-    file(MAKE_DIRECTORY "${IK_MUTANT_DIR}")
-    execute_process(
+    add_custom_command(
+        OUTPUT "${IK_MUTANT_SOURCE}"
         COMMAND "${CMAKE_COMMAND}"
             "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/src/machine.c"
             "-DMUTANT_SOURCE=${IK_MUTANT_SOURCE}"
             -DTRANSFORM_ONLY=ON
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/negative_control.cmake"
-        RESULT_VARIABLE IK_MUTANT_GENERATE_STATUS
-        OUTPUT_VARIABLE IK_MUTANT_GENERATE_OUTPUT
-        ERROR_VARIABLE IK_MUTANT_GENERATE_ERROR
+        DEPENDS src/machine.c tests/negative_control.cmake
+        COMMENT "Generating the isolated ISAR mutant"
+        VERBATIM
     )
-    if(NOT IK_MUTANT_GENERATE_STATUS EQUAL 0)
-        message(FATAL_ERROR
-            "Could not create the isolated ISAR mutant: ${IK_MUTANT_GENERATE_OUTPUT}${IK_MUTANT_GENERATE_ERROR}")
-    endif()
-    add_executable(diagnostic_devices_mutant EXCLUDE_FROM_ALL
+    add_executable(diagnostic_devices_mutant
         tests/diagnostic_devices.c "${IK_MUTANT_SOURCE}")
     target_include_directories(diagnostic_devices_mutant PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -157,9 +153,7 @@ if(BUILD_TESTING)
     add_test(NAME diagnostic_replay COMMAND diagnostic_devices --replay "${IK_FIXTURE}")
     add_test(NAME machine_rule_negative_control
         COMMAND "${CMAKE_COMMAND}"
-            "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/src/machine.c"
-            "-DMUTANT_SOURCE=${IK_MUTANT_SOURCE}"
-            "-DROOT_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+            "-DPRODUCTION_EXECUTABLE=$<TARGET_FILE:diagnostic_devices>"
             "-DFIXTURE=${IK_FIXTURE}"
             "-DMUTANT_EXECUTABLE=$<TARGET_FILE:diagnostic_devices_mutant>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/negative_control.cmake"
