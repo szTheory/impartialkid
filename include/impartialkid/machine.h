@@ -11,6 +11,14 @@ extern "C" {
 
 #define IK_FIRMWARE_WINDOW_SIZE 2048u
 #define IK_CARTRIDGE_WINDOW_SIZE 2048u
+#define IK_CHANNEL_F_FIRMWARE_SIZE 1024u
+#define IK_CHANNEL_F_CART_BASE 0x0800u
+#define IK_CHANNEL_F_CART_WINDOW_SIZE 0xf800u
+#define IK_CHANNEL_F_MAX_CART_SIZE IK_CHANNEL_F_CART_WINDOW_SIZE
+#define IK_CHANNEL_F_VIDEO_X 4u
+#define IK_CHANNEL_F_VIDEO_Y 4u
+#define IK_CHANNEL_F_VIDEO_WIDTH 102u
+#define IK_CHANNEL_F_VIDEO_HEIGHT 58u
 #define IK_IMAGE_HEADER_SIZE 4u
 #define IK_IMAGE_SIZE (IK_IMAGE_HEADER_SIZE + IK_FIRMWARE_WINDOW_SIZE + IK_CARTRIDGE_WINDOW_SIZE)
 #define IK_SCRATCHPAD_SIZE 64u
@@ -25,6 +33,17 @@ extern "C" {
 #define IK_INPUT_BUTTON_MASK 0x3fu
 
 typedef struct ik_machine ik_machine;
+
+typedef struct ik_byte_span {
+    const uint8_t *data;
+    size_t size;
+} ik_byte_span;
+
+typedef struct ik_channel_f_media {
+    ik_byte_span psu1;
+    ik_byte_span psu2;
+    ik_byte_span cart;
+} ik_channel_f_media;
 
 typedef void *(*ik_alloc_fn)(void *context, size_t size);
 typedef void (*ik_free_fn)(void *context, void *allocation);
@@ -114,6 +133,10 @@ typedef struct ik_audio_info {
 ik_status ik_machine_create(ik_machine **out_machine, ik_allocator allocator);
 void ik_machine_destroy(ik_machine *machine);
 ik_status ik_machine_load(ik_machine *machine, const uint8_t *image, size_t image_size);
+/* Loads the original-profile PSU pair and optional ROM-only cart. Unmapped
+ * cart reads use the cited deterministic 0xff idle convention. */
+ik_status ik_machine_load_channel_f(ik_machine *machine,
+                                    const ik_channel_f_media *media);
 ik_status ik_machine_cold_reset(ik_machine *machine);
 /* Host input bits are active-high pressed flags. Six FVE controller inputs are
  * represented; F8 port 1 reads the corresponding active-low pin level when

@@ -75,9 +75,25 @@ if(BUILD_TESTING)
 
     add_executable(libretro_abi tests/libretro_abi.c)
     target_include_directories(libretro_abi PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro")
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro")
+    target_compile_definitions(libretro_abi PRIVATE IK_CHANNEL_F_TEST_IDENTITIES=1)
     target_link_libraries(libretro_abi PRIVATE ${CMAKE_DL_LIBS})
     ik_enable_warnings(libretro_abi)
+
+    add_library(impartialkid_libretro_test SHARED src/host/libretro/core.c)
+    target_include_directories(impartialkid_libretro_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro")
+    target_compile_definitions(impartialkid_libretro_test PRIVATE
+        IK_CHANNEL_F_TEST_IDENTITIES=1)
+    target_link_libraries(impartialkid_libretro_test PRIVATE impartialkid_machine)
+    set_target_properties(impartialkid_libretro_test PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "impartialkid_libretro_test")
+    ik_enable_warnings(impartialkid_libretro_test)
 
     set(IK_MUTANT_DIR "${CMAKE_CURRENT_BINARY_DIR}/negative-control")
     set(IK_MUTANT_SOURCE "${IK_MUTANT_DIR}/machine.c")
@@ -127,6 +143,21 @@ if(BUILD_TESTING)
     add_test(NAME libretro_abi
         COMMAND libretro_abi "$<TARGET_FILE:impartialkid_libretro>" "${IK_FIXTURE}")
     set_tests_properties(libretro_abi PROPERTIES TIMEOUT 120)
+
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/channel-f-no-content")
+    add_test(NAME channel_f_no_content
+        COMMAND libretro_abi --channel-f-no-content
+            "$<TARGET_FILE:impartialkid_libretro>"
+            "$<TARGET_FILE:impartialkid_libretro_test>"
+            "${CMAKE_CURRENT_BINARY_DIR}/tests/channel-f-no-content")
+    set_tests_properties(channel_f_no_content PROPERTIES TIMEOUT 120)
+
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/production-media-refusal")
+    add_test(NAME production_media_refusal
+        COMMAND libretro_abi --production-media-refusal
+            "$<TARGET_FILE:impartialkid_libretro>"
+            "${CMAKE_CURRENT_BINARY_DIR}/tests/production-media-refusal")
+    set_tests_properties(production_media_refusal PROPERTIES TIMEOUT 120)
 
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         add_executable(libfuturo_source tests/libfuturo_consumer/main.c)
@@ -189,7 +220,8 @@ if(BUILD_TESTING)
 
     set(IK_REQUIRED_TESTS
         f8_reset_cart diagnostic_devices diagnostic_replay
-        machine_rule_negative_control libretro_abi staged_diagnostic)
+        machine_rule_negative_control libretro_abi channel_f_no_content
+        production_media_refusal staged_diagnostic)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         list(APPEND IK_REQUIRED_TESTS
             libfuturo_source libfuturo_relocated libfuturo_content_contract)

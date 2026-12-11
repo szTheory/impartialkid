@@ -9,10 +9,17 @@
 #define IK_AUDIO_CLOCK_NUMERATOR UINT64_C(48000)
 #define IK_AUDIO_AMPLITUDE INT16_C(8192)
 #define IK_PORT_COUNT 6u
+#define IK_CHANNEL_F_FRAME_CYCLES UINT64_C(29568)
+#define IK_CHANNEL_F_CPU_CLOCK_NUMERATOR UINT64_C(3579545)
+#define IK_CHANNEL_F_AUDIO_CLOCK_NUMERATOR UINT64_C(96000)
 
 struct ik_machine {
     ik_allocator allocator;
     uint8_t image[IK_IMAGE_SIZE];
+    uint8_t channel_f_firmware[2u * IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t channel_f_cart[IK_CHANNEL_F_MAX_CART_SIZE];
+    size_t channel_f_cart_size;
+    int original_profile;
     int image_loaded;
     int reset_complete;
     uint8_t accumulator;
@@ -31,6 +38,7 @@ struct ik_machine {
     uint8_t color_latch;
     int tone_enabled;
     uint64_t frame_phase_scaled;
+    uint64_t channel_f_frame_cycles;
     uint64_t audio_clock_phase;
     uint64_t audio_frame_remainder;
     uint8_t audio_wave_phase;
@@ -69,6 +77,20 @@ static int image_read(const ik_machine *machine, uint16_t address, uint8_t *out_
 {
     size_t offset;
 
+    if (machine->original_profile) {
+        if (address < 2u * IK_CHANNEL_F_FIRMWARE_SIZE) {
+            *out_byte = machine->channel_f_firmware[address];
+        } else if ((size_t)(address - IK_CHANNEL_F_CART_BASE) <
+                   machine->channel_f_cart_size) {
+            *out_byte = machine->channel_f_cart[address - IK_CHANNEL_F_CART_BASE];
+        } else {
+            /* MAME's slot returns 0xff for an unpopulated socket. The F8
+             * guide does not specify a guaranteed electrical floating byte. */
+            *out_byte = 0xffu;
+        }
+        return 1;
+    }
+
     if (address < IK_FIRMWARE_WINDOW_SIZE) {
         offset = IK_IMAGE_HEADER_SIZE + (size_t)address;
     } else if (address < IK_FIRMWARE_WINDOW_SIZE + IK_CARTRIDGE_WINDOW_SIZE) {
@@ -97,8 +119,10 @@ static int romc_fetch(ik_execution *execution, uint8_t *out_byte)
         execution->result->first_fetch = address;
         execution->result->has_fetch = 1;
     }
-    if (!execution->result->has_cartridge_fetch && address >= IK_FIRMWARE_WINDOW_SIZE &&
-        address < IK_FIRMWARE_WINDOW_SIZE + IK_CARTRIDGE_WINDOW_SIZE) {
+    if (!execution->result->has_cartridge_fetch &&
+        (machine->original_profile ? address >= IK_CHANNEL_F_CART_BASE :
+         (address >= IK_FIRMWARE_WINDOW_SIZE &&
+          address < IK_FIRMWARE_WINDOW_SIZE + IK_CARTRIDGE_WINDOW_SIZE))) {
         execution->result->first_cartridge_fetch = address;
         execution->result->has_cartridge_fetch = 1;
     }
@@ -188,6 +212,23 @@ static void render_frame(ik_machine *machine)
     };
     size_t i;
 
+    if (machine->original_profile) {
+        uint32_t y;
+        for (y = 0u; y < IK_CHANNEL_F_VIDEO_HEIGHT; ++y) {
+            uint32_t x;
+            for (x = 0u; x < IK_CHANNEL_F_VIDEO_WIDTH; ++x) {
+                uint8_t color = machine->vram[(size_t)(y + IK_CHANNEL_F_VIDEO_Y) *
+                    IK_VIDEO_WIDTH + x + IK_CHANNEL_F_VIDEO_X];
+                size_t pixel = ((size_t)y * IK_CHANNEL_F_VIDEO_WIDTH + x) *
+                               IK_VIDEO_BYTES_PER_PIXEL;
+                machine->video[pixel] = color == 3u ? 255u : 0u;
+                machine->video[pixel + 1u] = color == 3u ? 255u : 0u;
+                machine->video[pixel + 2u] = color == 3u ? 255u : 0u;
+            }
+        }
+        return;
+    }
+
     for (i = 0u; i < (size_t)IK_VIDEO_WIDTH * IK_VIDEO_HEIGHT; ++i) {
         uint8_t color = (uint8_t)(machine->vram[i] & 0x03u);
         size_t pixel = i * IK_VIDEO_BYTES_PER_PIXEL;
@@ -202,10 +243,13 @@ static void advance_audio_clock(ik_machine *machine, uint32_t guest_cycles)
     uint32_t cycle;
 
     for (cycle = 0u; cycle < guest_cycles; ++cycle) {
-        machine->audio_clock_phase += IK_AUDIO_CLOCK_NUMERATOR;
-        if (machine->audio_clock_phase >= IK_AUDIO_CLOCK_DENOMINATOR) {
+        uint64_t denominator = machine->original_profile ?
+            IK_CHANNEL_F_CPU_CLOCK_NUMERATOR : IK_AUDIO_CLOCK_DENOMINATOR;
+        machine->audio_clock_phase += machine->original_profile ?
+            IK_CHANNEL_F_AUDIO_CLOCK_NUMERATOR : IK_AUDIO_CLOCK_NUMERATOR;
+        if (machine->audio_clock_phase >= denominator) {
             int16_t sample = 0;
-            machine->audio_clock_phase -= IK_AUDIO_CLOCK_DENOMINATOR;
+            machine->audio_clock_phase -= denominator;
             if (machine->tone_enabled) {
                 sample = machine->audio_wave_phase < 64u ?
                          IK_AUDIO_AMPLITUDE : (int16_t)-IK_AUDIO_AMPLITUDE;
@@ -264,18 +308,24 @@ static uint32_t instruction_cycles(uint8_t opcode)
 
 static void finish_instruction(ik_machine *machine, uint32_t cycles)
 {
-    machine->frame_phase_scaled += (uint64_t)cycles * 3u;
+    if (!machine->original_profile) {
+        machine->frame_phase_scaled += (uint64_t)cycles * 3u;
+    }
     advance_audio_clock(machine, cycles);
 }
 
 static void complete_frame_audio(ik_machine *machine)
 {
-    const uint64_t samples_per_frame_numerator = UINT64_C(48000) * UINT64_C(1001);
+    uint64_t denominator = machine->original_profile ?
+        IK_CHANNEL_F_CPU_CLOCK_NUMERATOR : UINT64_C(60000);
+    uint64_t samples_per_frame_numerator = machine->original_profile ?
+        IK_CHANNEL_F_AUDIO_CLOCK_NUMERATOR * IK_CHANNEL_F_FRAME_CYCLES :
+        UINT64_C(48000) * UINT64_C(1001);
     uint64_t numerator = machine->audio_frame_remainder + samples_per_frame_numerator;
-    size_t expected_count = (size_t)(numerator / UINT64_C(60000));
+    size_t expected_count = (size_t)(numerator / denominator);
     size_t actual_count = machine->pending_audio_count;
 
-    machine->audio_frame_remainder = numerator % UINT64_C(60000);
+    machine->audio_frame_remainder = numerator % denominator;
     if (actual_count > expected_count) {
         machine->audio_wave_phase = (uint8_t)((machine->audio_wave_phase + 128u -
             ((actual_count - expected_count) & 0x7fu)) & 0x7fu);
@@ -329,7 +379,8 @@ static int execute_instruction(ik_execution *execution, uint8_t opcode, int *fra
             return 0;
         }
     } else if (opcode == 0x17u) {
-        if (machine->dc0 >= IK_FIRMWARE_WINDOW_SIZE + IK_CARTRIDGE_WINDOW_SIZE) {
+        if (!machine->original_profile &&
+            machine->dc0 >= IK_FIRMWARE_WINDOW_SIZE + IK_CARTRIDGE_WINDOW_SIZE) {
             execution->result->stop_reason = IK_STOP_UNMAPPED_DATA;
             return 0;
         }
@@ -405,12 +456,23 @@ static int execute_instruction(ik_execution *execution, uint8_t opcode, int *fra
     }
 
     finish_instruction(machine, cycles);
-    if (machine->frame_phase_scaled >= IK_FRAME_CLOCKS_SCALED) {
+    if (!machine->original_profile &&
+        machine->frame_phase_scaled >= IK_FRAME_CLOCKS_SCALED) {
         machine->frame_phase_scaled -= IK_FRAME_CLOCKS_SCALED;
         render_frame(machine);
         complete_frame_audio(machine);
         machine->has_completed_frame = 1;
         *frame_done = 1;
+    }
+    if (machine->original_profile) {
+        machine->channel_f_frame_cycles += cycles;
+        if (machine->channel_f_frame_cycles >= IK_CHANNEL_F_FRAME_CYCLES) {
+            machine->channel_f_frame_cycles -= IK_CHANNEL_F_FRAME_CYCLES;
+            render_frame(machine);
+            complete_frame_audio(machine);
+            machine->has_completed_frame = 1;
+            *frame_done = 1;
+        }
     }
     return 1;
 }
@@ -461,6 +523,33 @@ ik_status ik_machine_load(ik_machine *machine, const uint8_t *image, size_t imag
         return IK_STATUS_INVALID_IMAGE;
     }
     memcpy(machine->image, image, IK_IMAGE_SIZE);
+    machine->original_profile = 0;
+    machine->channel_f_cart_size = 0u;
+    machine->image_loaded = 1;
+    machine->reset_complete = 0;
+    machine->has_completed_frame = 0;
+    return IK_STATUS_OK;
+}
+
+ik_status ik_machine_load_channel_f(ik_machine *machine,
+                                    const ik_channel_f_media *media)
+{
+    if (machine == NULL || media == NULL || media->psu1.data == NULL ||
+        media->psu2.data == NULL || media->psu1.size != IK_CHANNEL_F_FIRMWARE_SIZE ||
+        media->psu2.size != IK_CHANNEL_F_FIRMWARE_SIZE ||
+        (media->cart.size != 0u && media->cart.data == NULL) ||
+        media->cart.size > IK_CHANNEL_F_MAX_CART_SIZE) {
+        return IK_STATUS_INVALID_IMAGE;
+    }
+    memcpy(machine->channel_f_firmware, media->psu1.data, IK_CHANNEL_F_FIRMWARE_SIZE);
+    memcpy(machine->channel_f_firmware + IK_CHANNEL_F_FIRMWARE_SIZE,
+           media->psu2.data, IK_CHANNEL_F_FIRMWARE_SIZE);
+    memset(machine->channel_f_cart, 0xff, sizeof(machine->channel_f_cart));
+    if (media->cart.size != 0u) {
+        memcpy(machine->channel_f_cart, media->cart.data, media->cart.size);
+    }
+    machine->channel_f_cart_size = media->cart.size;
+    machine->original_profile = 1;
     machine->image_loaded = 1;
     machine->reset_complete = 0;
     machine->has_completed_frame = 0;
@@ -597,16 +686,18 @@ ik_status ik_machine_video(const ik_machine *machine, uint8_t *pixels,
     if (!machine->reset_complete || !machine->has_completed_frame) {
         return IK_STATUS_INVALID_STATE;
     }
-    if (capacity < IK_VIDEO_BUFFER_SIZE) {
+    if (capacity < (machine->original_profile ?
+        (size_t)IK_CHANNEL_F_VIDEO_WIDTH * IK_CHANNEL_F_VIDEO_HEIGHT *
+            IK_VIDEO_BYTES_PER_PIXEL : IK_VIDEO_BUFFER_SIZE)) {
         return IK_STATUS_INVALID_ARGUMENT;
     }
     memset(&info, 0, sizeof(info));
     info.format = IK_PIXEL_FORMAT_RGB24;
-    info.width = IK_VIDEO_WIDTH;
-    info.height = IK_VIDEO_HEIGHT;
-    info.pitch = IK_VIDEO_PITCH;
-    info.byte_count = IK_VIDEO_BUFFER_SIZE;
-    memcpy(pixels, machine->video, IK_VIDEO_BUFFER_SIZE);
+    info.width = machine->original_profile ? IK_CHANNEL_F_VIDEO_WIDTH : IK_VIDEO_WIDTH;
+    info.height = machine->original_profile ? IK_CHANNEL_F_VIDEO_HEIGHT : IK_VIDEO_HEIGHT;
+    info.pitch = (size_t)info.width * IK_VIDEO_BYTES_PER_PIXEL;
+    info.byte_count = info.pitch * info.height;
+    memcpy(pixels, machine->video, info.byte_count);
     *out_info = info;
     return IK_STATUS_OK;
 }

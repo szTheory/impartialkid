@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "libretro.h"
+#include "impartialkid/machine.h"
+#include "channel_f_media.h"
 
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -45,6 +48,8 @@ static void *find_symbol(module_handle module, const char *name) { return dlsym(
 #define FRAME_PIXELS ((size_t)FRAME_WIDTH * FRAME_HEIGHT)
 #define MAX_AUDIO_FRAMES 801u
 #define STEREO_SAMPLES (2u * MAX_AUDIO_FRAMES)
+#define NO_CONTENT_WIDTH 102u
+#define NO_CONTENT_HEIGHT 58u
 
 typedef unsigned (RETRO_CALLCONV *api_version_fn)(void);
 typedef void (RETRO_CALLCONV *set_environment_fn)(retro_environment_t);
@@ -96,12 +101,23 @@ typedef struct frontend_state {
     bool accept_format, pressed, saw_xrgb8888;
     int callback_error;
     size_t audio_frames;
+    unsigned expected_width, expected_height;
+    int no_game_supported;
+    int log_available;
+    int system_directory_available;
+    char system_directory[1024];
+    char last_log[256];
+    unsigned log_count;
     uint32_t pixels[FRAME_PIXELS];
     int16_t stereo[STEREO_SAMPLES];
     int16_t scalar[STEREO_SAMPLES];
 } frontend_state;
 
 static frontend_state frontend;
+
+static void RETRO_CALLCONV host_log(enum retro_log_level level,
+                                    const char *format, ...);
+static void clear_capture(bool pressed);
 
 static int fail(const char *message)
 {
@@ -111,12 +127,39 @@ static int fail(const char *message)
 
 static bool RETRO_CALLCONV host_environment(unsigned command, void *data)
 {
-    if (command != RETRO_ENVIRONMENT_SET_PIXEL_FORMAT || data == NULL) {
+    if (data == NULL) return false;
+    if (command == RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME) {
+        frontend.no_game_supported = *(const bool *)data;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY) {
+        *(const char **)data = frontend.system_directory_available ?
+            frontend.system_directory : NULL;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
+        struct retro_log_callback *callback = (struct retro_log_callback *)data;
+        if (!frontend.log_available) return false;
+        callback->log = host_log;
+        return true;
+    }
+    if (command != RETRO_ENVIRONMENT_SET_PIXEL_FORMAT) {
         return false;
     }
     frontend.saw_xrgb8888 =
         *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888;
     return frontend.accept_format && frontend.saw_xrgb8888;
+}
+
+static void RETRO_CALLCONV host_log(enum retro_log_level level,
+                                    const char *format, ...)
+{
+    va_list args;
+    (void)level;
+    va_start(args, format);
+    (void)vsnprintf(frontend.last_log, sizeof(frontend.last_log), format, args);
+    va_end(args);
+    ++frontend.log_count;
 }
 
 static void RETRO_CALLCONV host_input_poll(void)
@@ -142,10 +185,14 @@ static void RETRO_CALLCONV host_video(const void *data, unsigned width,
                                       unsigned height, size_t pitch)
 {
     unsigned row;
+    unsigned expected_width = frontend.expected_width != 0u ?
+        frontend.expected_width : FRAME_WIDTH;
+    unsigned expected_height = frontend.expected_height != 0u ?
+        frontend.expected_height : FRAME_HEIGHT;
     ++frontend.videos;
     frontend.video_order = ++frontend.sequence;
-    if (data == NULL || width != FRAME_WIDTH || height != FRAME_HEIGHT ||
-        pitch != FRAME_WIDTH * sizeof(uint32_t)) {
+    if (data == NULL || width != expected_width || height != expected_height ||
+        pitch != width * sizeof(uint32_t)) {
         frontend.callback_error = 1;
         return;
     }
@@ -217,6 +264,458 @@ static int read_fixture(const char *path, uint8_t image[FIXTURE_SIZE])
         return fail("fixture is incomplete or has the wrong marker");
     }
     return 1;
+}
+
+static int write_file(const char *directory, const char *name,
+                      const uint8_t *bytes, size_t size)
+{
+    char path[1200];
+    FILE *file;
+    int path_size;
+    int ok;
+    path_size = snprintf(path, sizeof(path), "%s/%s", directory, name);
+    if (path_size < 0 || (size_t)path_size >= sizeof(path)) return 0;
+    file = fopen(path, "wb");
+    if (file == NULL) return 0;
+    ok = fwrite(bytes, 1u, size, file) == size;
+    if (fclose(file) != 0) ok = 0;
+    return ok;
+}
+
+static int remove_file(const char *directory, const char *name)
+{
+    char path[1200];
+    int path_size = snprintf(path, sizeof(path), "%s/%s", directory, name);
+    return path_size >= 0 && (size_t)path_size < sizeof(path) && remove(path) == 0;
+}
+
+static void make_no_content_pair(uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE],
+                                 uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE])
+{
+    memset(psu1, 0x2b, IK_CHANNEL_F_FIRMWARE_SIZE);
+    memset(psu2, 0x2b, IK_CHANNEL_F_FIRMWARE_SIZE);
+    psu1[0] = 0x28u; psu1[1] = 0x04u; psu1[2] = 0x00u;
+    psu2[0] = 0x20u; psu2[1] = 0x7bu; psu2[2] = 0xb4u;
+    psu2[3] = 0x20u; psu2[4] = 0x3bu; psu2[5] = 0xb5u;
+    psu2[6] = 0x20u; psu2[7] = 0x3fu; psu2[8] = 0xb1u;
+    psu2[9] = 0x20u; psu2[10] = 0x20u; psu2[11] = 0xb0u;
+    psu2[12] = 0x29u; psu2[13] = 0x04u; psu2[14] = 0x0cu;
+}
+
+static void make_cart_pair(uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE],
+                           uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE])
+{
+    memset(psu1, 0x2b, IK_CHANNEL_F_FIRMWARE_SIZE);
+    memset(psu2, 0x2b, IK_CHANNEL_F_FIRMWARE_SIZE);
+    psu1[0] = 0x28u; psu1[1] = 0x08u; psu1[2] = 0x00u;
+}
+
+static void make_cart_image(uint8_t cart[64])
+{
+    memset(cart, 0x2b, 64u);
+    cart[0] = 0x20u; cart[1] = 0x7au; cart[2] = 0xb4u;
+    cart[3] = 0x20u; cart[4] = 0x3bu; cart[5] = 0xb5u;
+    cart[6] = 0x20u; cart[7] = 0x3fu; cart[8] = 0xb1u;
+    cart[9] = 0x20u; cart[10] = 0x20u; cart[11] = 0xb0u;
+    cart[12] = 0x29u; cart[13] = 0x08u; cart[14] = 0x0cu;
+}
+
+static int load_channel_api(module_handle module, core_api *api)
+{
+    memset(api, 0, sizeof(*api));
+    LOAD_SYMBOL(module, "retro_set_environment", api->set_environment);
+    LOAD_SYMBOL(module, "retro_set_video_refresh", api->set_video);
+    LOAD_SYMBOL(module, "retro_set_audio_sample", api->set_audio);
+    LOAD_SYMBOL(module, "retro_set_audio_sample_batch", api->set_audio_batch);
+    LOAD_SYMBOL(module, "retro_set_input_poll", api->set_input_poll);
+    LOAD_SYMBOL(module, "retro_set_input_state", api->set_input_state);
+    LOAD_SYMBOL(module, "retro_init", api->init);
+    LOAD_SYMBOL(module, "retro_deinit", api->deinit);
+    LOAD_SYMBOL(module, "retro_get_system_av_info", api->av_info);
+    LOAD_SYMBOL(module, "retro_run", api->run);
+    LOAD_SYMBOL(module, "retro_load_game", api->load);
+    return 1;
+cleanup:
+    return 0;
+}
+
+static int prepare_channel_frontend(const char *directory, core_api *api)
+{
+    frontend.accept_format = true;
+    frontend.log_available = 1;
+    frontend.system_directory_available = 1;
+    frontend.expected_width = NO_CONTENT_WIDTH;
+    frontend.expected_height = NO_CONTENT_HEIGHT;
+    (void)snprintf(frontend.system_directory, sizeof(frontend.system_directory),
+                   "%s", directory);
+    api->set_environment(host_environment);
+    api->set_video(host_video);
+    api->set_audio(host_audio);
+    api->set_audio_batch(host_audio_batch);
+    api->set_input_poll(host_input_poll);
+    api->set_input_state(host_input_state);
+    api->init();
+    return frontend.no_game_supported;
+}
+
+static int check_channel_av(core_api *api)
+{
+    struct retro_system_av_info info;
+    memset(&info, 0, sizeof(info));
+    api->av_info(&info);
+    return info.geometry.base_width == NO_CONTENT_WIDTH &&
+        info.geometry.base_height == NO_CONTENT_HEIGHT &&
+        info.geometry.max_width == NO_CONTENT_WIDTH &&
+        info.geometry.max_height == NO_CONTENT_HEIGHT &&
+        fabs((double)info.geometry.aspect_ratio - (16.0 / 9.0)) < 0.0001 &&
+        fabs(info.timing.fps - (3579545.0 * 8.0 / (7.0 * 256.0 * 264.0))) < 0.0001 &&
+        fabs(info.timing.sample_rate - 48000.0) < 0.001;
+}
+
+static int run_channel_f_no_content(const char *production_path,
+                                    const char *test_path, const char *directory)
+{
+    uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t saved_psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t saved_psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t oversized_psu[IK_CHANNEL_F_FIRMWARE_SIZE + 1u];
+    uint8_t cart[64];
+    uint8_t unknown[64];
+    uint8_t *oversized = NULL;
+    module_handle module = NULL;
+    core_api api;
+    struct retro_system_av_info av;
+    size_t i;
+    int initialized = 0;
+    int ok = 0;
+
+    make_no_content_pair(psu1, psu2);
+    if (!ik_cf_crc32_self_check() ||
+        ik_cf_crc32(psu1, sizeof(psu1)) != UINT32_C(0x45d25c4c) ||
+        ik_cf_crc32(psu2, sizeof(psu2)) != UINT32_C(0xea366a6b) ||
+        !ik_cf_firmware_crc_allowed(0u, ik_cf_crc32(psu1, sizeof(psu1))) ||
+        !ik_cf_firmware_crc_allowed(1u, ik_cf_crc32(psu2, sizeof(psu2))) ||
+        !ik_cf_tables_are_disjoint() ||
+        ik_cf_standard_carts[0].size != 2048u ||
+        ik_cf_standard_carts[0].crc32 != UINT32_C(0xff4768b0) ||
+        ik_cf_nonstandard_carts[0].size != 2048u ||
+        ik_cf_nonstandard_carts[0].crc32 != UINT32_C(0x4d42b296) ||
+        ik_cf_classify_cart(NULL, 0u) != IK_CF_CART_MALFORMED ||
+        !write_file(directory, "sl31253.rom", psu1, sizeof(psu1)) ||
+        !write_file(directory, "sl31254.rom", psu2, sizeof(psu2))) {
+        return fail("generated firmware fixture or CRC witnesses failed");
+    }
+    module = open_module(test_path);
+    if (module == NULL || !load_channel_api(module, &api)) {
+        (void)fail("generated original-profile module could not be loaded");
+        goto cleanup;
+    }
+    memset(&frontend, 0, sizeof(frontend));
+    if (!prepare_channel_frontend(directory, &api)) {
+        (void)fail("frontend did not accept Start Core support");
+        goto cleanup;
+    }
+    initialized = 1;
+    memcpy(saved_psu1, psu1, sizeof(psu1));
+    memcpy(saved_psu2, psu2, sizeof(psu2));
+    if (!remove_file(directory, "sl31253.rom") || api.load(NULL) ||
+        strstr(frontend.last_log, "PSU 1 sl31253.rom is missing") == NULL ||
+        !write_file(directory, "sl31253.rom", saved_psu1, sizeof(saved_psu1))) {
+        (void)fail("missing PSU 1 did not produce its slot-specific result");
+        goto cleanup;
+    }
+    memcpy(oversized_psu, saved_psu1, sizeof(saved_psu1));
+    oversized_psu[IK_CHANNEL_F_FIRMWARE_SIZE] = 0x2bu;
+    if (!write_file(directory, "sl31253.rom", oversized_psu, sizeof(oversized_psu)) ||
+        api.load(NULL) || strstr(frontend.last_log, "PSU 1 sl31253.rom has extra bytes") == NULL ||
+        !write_file(directory, "sl31253.rom", saved_psu1, sizeof(saved_psu1))) {
+        (void)fail("extra PSU 1 bytes did not produce the bounded-read result");
+        goto cleanup;
+    }
+    memcpy(oversized_psu, saved_psu1, sizeof(saved_psu1));
+    oversized_psu[0] ^= 0x01u;
+    if (!write_file(directory, "sl31253.rom", oversized_psu, IK_CHANNEL_F_FIRMWARE_SIZE) ||
+        api.load(NULL) || strstr(frontend.last_log, "PSU 1 sl31253.rom identity mismatch") == NULL ||
+        !write_file(directory, "sl31253.rom", saved_psu1, sizeof(saved_psu1))) {
+        (void)fail("mismatched PSU 1 identity was not rejected by role");
+        goto cleanup;
+    }
+    if (!write_file(directory, "sl31254.rom", saved_psu2, 8u) || api.load(NULL) ||
+        strstr(frontend.last_log, "PSU 2 sl31254.rom is shorter") == NULL ||
+        !write_file(directory, "sl31254.rom", saved_psu2, sizeof(saved_psu2))) {
+        (void)fail("short PSU 2 did not produce the bounded-read result");
+        goto cleanup;
+    }
+    memcpy(oversized_psu, saved_psu2, sizeof(saved_psu2));
+    oversized_psu[0] ^= 0x01u;
+    if (!write_file(directory, "sl31254.rom", oversized_psu, IK_CHANNEL_F_FIRMWARE_SIZE) ||
+        api.load(NULL) || strstr(frontend.last_log, "PSU 2 sl31254.rom identity mismatch") == NULL ||
+        !write_file(directory, "sl31254.rom", saved_psu2, sizeof(saved_psu2))) {
+        (void)fail("mismatched PSU 2 identity was not rejected by role");
+        goto cleanup;
+    }
+    memset(&av, 0, sizeof(av));
+    api.av_info(&av);
+    if (av.geometry.base_width != FRAME_WIDTH || frontend.videos != 0u ||
+        frontend.batches != 0u) {
+        (void)fail("bad firmware candidates changed default A/V or emitted callbacks");
+        goto cleanup;
+    }
+    if (!api.load(NULL) || !check_channel_av(&api)) {
+        (void)fail("generated PSU pair did not load with original-profile A/V");
+        goto cleanup;
+    }
+    clear_capture(false);
+    frontend.expected_width = NO_CONTENT_WIDTH;
+    frontend.expected_height = NO_CONTENT_HEIGHT;
+    api.run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+        frontend.audio_frames != 792u || frontend.pixels[0] != UINT32_C(0x00ffffff) ||
+        frontend.pixels[1] != 0u) {
+        (void)fail("generated PSU 1 to PSU 2 guest did not emit the literal first frame");
+        goto cleanup;
+    }
+    for (i = 0u; i < frontend.audio_frames; ++i) {
+        if (frontend.stereo[i * 2u] != 0 || frontend.stereo[i * 2u + 1u] != 0) {
+            (void)fail("silent PSU output produced a nonzero PCM sample");
+            goto cleanup;
+        }
+    }
+    make_cart_pair(psu1, psu2);
+    make_cart_image(cart);
+    if (ik_cf_crc32(psu1, sizeof(psu1)) != UINT32_C(0xc9706456) ||
+        ik_cf_crc32(psu2, sizeof(psu2)) != UINT32_C(0xb2330740) ||
+        ik_cf_crc32(cart, sizeof(cart)) != UINT32_C(0xd710605a) ||
+        !ik_cf_firmware_crc_allowed(0u, ik_cf_crc32(psu1, sizeof(psu1))) ||
+        !ik_cf_firmware_crc_allowed(1u, ik_cf_crc32(psu2, sizeof(psu2))) ||
+        ik_cf_classify_cart(cart, sizeof(cart)) != IK_CF_CART_SUPPORTED ||
+        !write_file(directory, "sl31253.rom", psu1, sizeof(psu1)) ||
+        !write_file(directory, "sl31254.rom", psu2, sizeof(psu2))) {
+        (void)fail("generated cart tuple or firmware identity witnesses failed");
+        goto cleanup;
+    }
+    memset(&av, 0, sizeof(av));
+    api.av_info(&av);
+    {
+        struct retro_game_info game;
+        uint32_t before_pixels[FRAME_PIXELS];
+        int16_t before_audio[STEREO_SAMPLES];
+        size_t before_audio_frames;
+        unsigned before_videos;
+        unsigned before_batches;
+        memset(&game, 0, sizeof(game));
+        game.path = "generated-test-cart.bin";
+        game.data = cart;
+        game.size = sizeof(cart);
+        if (!api.load(&game)) {
+            (void)fail("test-only ROM-only cart identity did not load");
+            goto cleanup;
+        }
+        clear_capture(false);
+        api.run();
+        if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+            frontend.audio_frames != 792u || frontend.pixels[0] != 0u ||
+            frontend.pixels[1] != UINT32_C(0x00ffffff)) {
+            (void)fail("generated cart was not fetched at 0x0800 for its distinct first frame");
+            goto cleanup;
+        }
+        memcpy(before_pixels, frontend.pixels, sizeof(before_pixels));
+        memcpy(before_audio, frontend.stereo, sizeof(before_audio));
+        before_audio_frames = frontend.audio_frames;
+        before_videos = frontend.videos;
+        before_batches = frontend.batches;
+
+        memset(unknown, 0x7e, sizeof(unknown));
+        game.path = "unknown.bin";
+        game.data = unknown;
+        if (api.load(&game) || frontend.videos != before_videos ||
+            frontend.batches != before_batches ||
+            strstr(frontend.last_log, "cart board is unknown") == NULL) {
+            (void)fail("unknown raw cart did not fail distinctly without A/V callbacks");
+            goto cleanup;
+        }
+        clear_capture(false);
+        api.run();
+        if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+            frontend.audio_frames != 793u || before_audio_frames != 792u ||
+            memcmp(frontend.pixels, before_pixels, sizeof(before_pixels)) != 0 ||
+            memcmp(frontend.stereo, before_audio, sizeof(before_audio)) != 0) {
+            (void)fail("rejected cart replacement changed the active machine's next frame");
+            goto cleanup;
+        }
+        memset(&game, 0, sizeof(game));
+        game.data = NULL;
+        if (api.load(&game)) {
+            (void)fail("empty cart content was accepted");
+            goto cleanup;
+        }
+        {
+            static const uint8_t zip[] = {'P','K',3,4};
+            game.data = zip;
+            game.size = sizeof(zip);
+            if (api.load(&game) ||
+                strstr(frontend.last_log, "recognized container") == NULL) {
+                (void)fail("recognized container did not produce the malformed-media result");
+                goto cleanup;
+            }
+        }
+        oversized = (uint8_t *)malloc((size_t)IK_CF_SCAN_LIMIT + 1u);
+        if (oversized == NULL) {
+            (void)fail("oversize cart policy fixture allocation failed");
+            goto cleanup;
+        }
+        memset(oversized, 0x7e, (size_t)IK_CF_SCAN_LIMIT + 1u);
+        if (ik_cf_classify_cart(oversized, (size_t)IK_CF_SCAN_LIMIT + 1u) !=
+            IK_CF_CART_TOO_LARGE) {
+            (void)fail("cart metadata scan limit was not enforced");
+            goto cleanup;
+        }
+        memset(&av, 0, sizeof(av));
+        api.av_info(&av);
+        if (av.geometry.base_width != NO_CONTENT_WIDTH ||
+            av.geometry.base_height != NO_CONTENT_HEIGHT) {
+            (void)fail("rejected cart replacement changed original-profile A/V");
+            goto cleanup;
+        }
+    }
+    free(oversized);
+    oversized = NULL;
+    api.deinit();
+    initialized = 0;
+    close_module(module);
+    module = NULL;
+
+    module = open_module(production_path);
+    if (module == NULL || !load_channel_api(module, &api)) {
+        (void)fail("production module could not be loaded for test-identity refusal");
+        goto cleanup;
+    }
+    memset(&frontend, 0, sizeof(frontend));
+    if (!prepare_channel_frontend(directory, &api)) {
+        (void)fail("frontend did not accept production Start Core support");
+        goto cleanup;
+    }
+    initialized = 1;
+    {
+        struct retro_game_info generated_cart;
+        memset(&generated_cart, 0, sizeof(generated_cart));
+        make_cart_image(cart);
+        generated_cart.path = "generated-test-cart.bin";
+        generated_cart.data = cart;
+        generated_cart.size = sizeof(cart);
+        if (api.load(&generated_cart) ||
+            strstr(frontend.last_log, "cart board is unknown") == NULL) {
+            (void)fail("production module accepted the generated test cart identity");
+            goto cleanup;
+        }
+    }
+    if (api.load(NULL) || frontend.video_order != 0u || frontend.audio_order != 0u ||
+        strstr(frontend.last_log, "PSU 1 sl31253.rom identity mismatch") == NULL) {
+        (void)fail("production module accepted generated test firmware identities");
+        goto cleanup;
+    }
+    api.deinit();
+    initialized = 0;
+    close_module(module);
+    module = NULL;
+
+    module = open_module(production_path);
+    if (module == NULL || !load_channel_api(module, &api)) {
+        (void)fail("production module could not be reopened for missing-directory check");
+        goto cleanup;
+    }
+    memset(&frontend, 0, sizeof(frontend));
+    if (!prepare_channel_frontend(directory, &api)) {
+        (void)fail("frontend did not accept missing-directory test setup");
+        goto cleanup;
+    }
+    initialized = 1;
+    frontend.system_directory_available = 0;
+    if (api.load(NULL) || strstr(frontend.last_log, "system directory is unavailable") == NULL) {
+        (void)fail("missing system directory did not produce its fixed diagnostic");
+        goto cleanup;
+    }
+    memset(&av, 0, sizeof(av));
+    api.av_info(&av);
+    if (av.geometry.base_width != FRAME_WIDTH || frontend.videos != 0u ||
+        frontend.batches != 0u) {
+        (void)fail("refused Start Core altered default A/V or emitted callbacks");
+        goto cleanup;
+    }
+    ok = 1;
+cleanup:
+    free(oversized);
+    if (initialized) api.deinit();
+    if (module != NULL) close_module(module);
+    return ok;
+}
+
+static int run_production_media_refusal(const char *production_path,
+                                        const char *directory)
+{
+    uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t cart[64];
+    module_handle module = NULL;
+    core_api api;
+    struct retro_game_info game;
+    struct retro_system_av_info av;
+    int initialized = 0;
+    int ok = 0;
+
+    make_no_content_pair(psu1, psu2);
+    make_cart_image(cart);
+    if (!write_file(directory, "sl31253.rom", psu1, sizeof(psu1)) ||
+        !write_file(directory, "sl31254.rom", psu2, sizeof(psu2))) {
+        return fail("could not prepare generated production-refusal media");
+    }
+    module = open_module(production_path);
+    if (module == NULL || !load_channel_api(module, &api)) {
+        (void)fail("production module could not be opened for the refusal mode");
+        goto cleanup;
+    }
+    memset(&frontend, 0, sizeof(frontend));
+    if (!prepare_channel_frontend(directory, &api)) {
+        (void)fail("frontend did not accept Start Core support in refusal mode");
+        goto cleanup;
+    }
+    initialized = 1;
+    if (api.load(NULL) ||
+        strstr(frontend.last_log, "PSU 1 sl31253.rom identity mismatch") == NULL) {
+        (void)fail("production module accepted generated firmware identities");
+        goto cleanup;
+    }
+    memset(&game, 0, sizeof(game));
+    game.path = "generated-test-cart.bin";
+    game.data = cart;
+    game.size = sizeof(cart);
+    if (api.load(&game) || strstr(frontend.last_log, "cart board is unknown") == NULL) {
+        (void)fail("production module accepted a generated cart identity");
+        goto cleanup;
+    }
+    if (!remove_file(directory, "sl31253.rom") || api.load(NULL) ||
+        strstr(frontend.last_log, "PSU 1 sl31253.rom is missing") == NULL) {
+        (void)fail("absent firmware did not produce the slot-specific refusal");
+        goto cleanup;
+    }
+    frontend.system_directory_available = 0;
+    if (api.load(NULL) || strstr(frontend.last_log, "system directory is unavailable") == NULL) {
+        (void)fail("missing system directory did not produce its fixed refusal");
+        goto cleanup;
+    }
+    memset(&av, 0, sizeof(av));
+    api.av_info(&av);
+    if (av.geometry.base_width != FRAME_WIDTH || frontend.videos != 0u ||
+        frontend.batches != 0u) {
+        (void)fail("production media refusals changed default A/V or emitted callbacks");
+        goto cleanup;
+    }
+    ok = 1;
+cleanup:
+    if (initialized) api.deinit();
+    if (module != NULL) close_module(module);
+    return ok;
 }
 
 static void clear_capture(bool pressed)
@@ -298,6 +797,24 @@ int main(int argc, char **argv)
     memset(&frontend, 0, sizeof(frontend));
     frontend.accept_format = true;
     memset(&api, 0, sizeof(api));
+    if (argc == 5 && strcmp(argv[1], "--channel-f-no-content") == 0) {
+        int passed = run_channel_f_no_content(argv[2], argv[3], argv[4]);
+        if (passed) {
+            puts("ok 1 - Start Core PSU boot, original A/V, silent PCM, and production identity refusal");
+            return 0;
+        }
+        puts("not ok 1 - Start Core PSU boot, original A/V, silent PCM, and production identity refusal");
+        return 1;
+    }
+    if (argc == 4 && strcmp(argv[1], "--production-media-refusal") == 0) {
+        int passed = run_production_media_refusal(argv[2], argv[3]);
+        if (passed) {
+            puts("ok 1 - production firmware/cart identity and missing-media refusals");
+            return 0;
+        }
+        puts("not ok 1 - production firmware/cart identity and missing-media refusals");
+        return 1;
+    }
     if (argc != 3 || !read_fixture(argv[2], image)) {
         (void)fail("usage: libretro_abi MODULE FIXTURE");
         goto cleanup;
@@ -348,7 +865,8 @@ int main(int argc, char **argv)
     memset(&system_info, 0, sizeof(system_info));
     api.system_info(&system_info);
     if (system_info.library_name == NULL || system_info.library_version == NULL ||
-        system_info.valid_extensions == NULL || strcmp(system_info.valid_extensions, "ikd") != 0 ||
+        system_info.valid_extensions == NULL ||
+        strcmp(system_info.valid_extensions, "ikd|bin|rom|chf") != 0 ||
         system_info.need_fullpath || system_info.block_extract) {
         (void)fail("system info did not describe in-memory IKD content");
         goto cleanup;
