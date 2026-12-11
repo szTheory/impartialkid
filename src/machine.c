@@ -494,7 +494,7 @@ static uint32_t f8_instruction_cycles(const ik_machine *machine, uint8_t opcode)
         ((opcode & 0x0fu) == 0x0fu &&
          ((opcode >= 0x30u && opcode <= 0x3fu) ||
           (opcode >= 0x40u && opcode <= 0x5fu) ||
-          (opcode >= 0xc0u && opcode <= 0xffu)))) {
+          opcode >= 0xc0u))) {
         return 0u;
     }
     if (opcode == 0x16u || opcode == 0x17u) return 10u;

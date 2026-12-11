@@ -53,6 +53,27 @@ add_custom_command(
 add_custom_target(impartialkid_fixture ALL DEPENDS "${IK_FIXTURE}")
 
 set(IK_DIAGNOSTIC_COMPONENT diagnostic)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    install(TARGETS impartialkid_libretro
+        LIBRARY DESTINATION lib
+            COMPONENT linux-candidate
+        RUNTIME DESTINATION lib
+            COMPONENT linux-candidate)
+    install(FILES LICENSE
+        DESTINATION .
+        COMPONENT linux-candidate)
+    install(FILES third_party/libretro/libretro.h
+        DESTINATION THIRD-PARTY-NOTICES
+        COMPONENT linux-candidate)
+    install(FILES
+        docs/channel-f-ntsc.md
+        docs/steam-deck.md
+        docs/es-de-channelf.xml
+        DESTINATION docs
+        COMPONENT linux-candidate)
+endif()
+
 install(TARGETS impartialkid-diagnostic
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
     COMPONENT "${IK_DIAGNOSTIC_COMPONENT}")

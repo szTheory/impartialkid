@@ -2,7 +2,7 @@ name: Public history
 
 on:
   push:
-    branches: [main]
+    branches: [main, gsd/phase-2-*]
     tags: ["*"]
   pull_request:
 
@@ -31,3 +31,260 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: tools/check-public-tree.sh --history HEAD
+
+  linux-candidate:
+    if: >-
+      success() &&
+      github.event_name == 'push' &&
+      github.repository == 'szTheory/impartialkid' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/gsd/phase-2-'))
+    needs: [public-build, private-paths]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_url: ${{ steps.upload.outputs.artifact-url }}
+      container_digest: ${{ steps.upload.outputs.artifact-digest }}
+      archive_name: ${{ steps.package.outputs.archive_name }}
+      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
+      core_sha256: ${{ steps.package.outputs.core_sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and assemble the fixed Linux candidate
+        id: package
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          SOURCE_WORKFLOW: ${{ github.workflow }}
+          SOURCE_RUN_ID: ${{ github.run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUNNER_IMAGE: ubuntu-22.04
+          RUNNER_ARCHITECTURE: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          if [ "$actual_sha" != "$EXPECTED_SHA" ]; then
+            printf 'Checkout mismatch: expected %s, got %s\n' "$EXPECTED_SHA" "$actual_sha" >&2
+            exit 1
+          fi
+
+          build_dir="$RUNNER_TEMP/impartialkid-candidate-build"
+          stage_parent="$RUNNER_TEMP/impartialkid-candidate-stage"
+          root_name="impartialkid-linux-x86_64"
+          root="$stage_parent/$root_name"
+          mkdir -p "$stage_parent"
+          cmake -S "$GITHUB_WORKSPACE" -B "$build_dir" \
+            -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib
+          cmake --build "$build_dir" --parallel 2 --target impartialkid_libretro
+          cmake --install "$build_dir" --prefix "$root" --component linux-candidate
+
+          core="$root/lib/impartialkid_libretro.so"
+          tools/check-linux-candidate.sh --check-linux-elf "$core"
+          expected_payload='LICENSE
+          THIRD-PARTY-NOTICES/libretro.h
+          docs/channel-f-ntsc.md
+          docs/es-de-channelf.xml
+          docs/steam-deck.md
+          lib/impartialkid_libretro.so'
+          actual_payload="$(find "$root" -type f -printf '%P\n' | LC_ALL=C sort)"
+          if [ "$actual_payload" != "$(printf '%s\n' "$expected_payload" | LC_ALL=C sort)" ]; then
+            printf 'Candidate install inventory mismatch.\nExpected:\n%s\nActual:\n%s\n' \
+              "$expected_payload" "$actual_payload" >&2
+            exit 1
+          fi
+          if find "$root" -type l -print -quit | grep -q .; then
+            printf '%s\n' 'Candidate install contains a symbolic link.' >&2
+            exit 1
+          fi
+
+          compiler_path="$(sed -n 's/^CMAKE_C_COMPILER:[^=]*=//p' "$build_dir/CMakeCache.txt")"
+          source_epoch="$(git show -s --format=%ct HEAD)"
+          sha_short="$(printf '%s' "$EXPECTED_SHA" | cut -c 1-12)"
+          archive_name="impartialkid-linux-x86_64-$sha_short-run$SOURCE_RUN_ID-attempt$SOURCE_RUN_ATTEMPT.tar.gz"
+          artifact_name="impartialkid-linux-x86_64-$sha_short-run$SOURCE_RUN_ID-attempt$SOURCE_RUN_ATTEMPT"
+          archive_path="$RUNNER_TEMP/$archive_name"
+          core_sha256="$(sha256sum "$core" | awk '{print $1}')"
+          export IK_SOURCE_SHA="$EXPECTED_SHA"
+          export IK_WORKFLOW="$SOURCE_WORKFLOW"
+          export IK_RUN_ID="$SOURCE_RUN_ID"
+          export IK_RUN_ATTEMPT="$SOURCE_RUN_ATTEMPT"
+          export IK_RUNNER_IMAGE="$RUNNER_IMAGE"
+          export IK_RUNNER_ARCHITECTURE="$RUNNER_ARCHITECTURE"
+          IK_RUNNER_DISTRIBUTION="$(. /etc/os-release && printf '%s' "$PRETTY_NAME")"
+          IK_RUNNER_MACHINE="$(uname -m)"
+          IK_CMAKE_VERSION="$(cmake --version | sed -n '1p')"
+          export IK_COMPILER_PATH="$compiler_path"
+          IK_COMPILER_VERSION="$("$compiler_path" --version | sed -n '1p')"
+          IK_GLIBC_VERSION="$(getconf GNU_LIBC_VERSION)"
+          export IK_RUNNER_DISTRIBUTION IK_RUNNER_MACHINE IK_CMAKE_VERSION
+          export IK_COMPILER_VERSION IK_GLIBC_VERSION
+          export IK_CORE_SHA256="$core_sha256"
+          export IK_ARCHIVE_NAME="$archive_name"
+          python3 - "$root/manifest.json" <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          manifest = {
+              "schema": "impartialkid-linux-candidate-v1",
+              "source_commit": os.environ["IK_SOURCE_SHA"],
+              "workflow": os.environ["IK_WORKFLOW"],
+              "run_id": os.environ["IK_RUN_ID"],
+              "run_attempt": os.environ["IK_RUN_ATTEMPT"],
+              "artifact_name": os.environ["IK_ARCHIVE_NAME"].removesuffix(".tar.gz"),
+              "archive_name": os.environ["IK_ARCHIVE_NAME"],
+              "runner": {
+                  "image": os.environ["IK_RUNNER_IMAGE"],
+                  "distribution": os.environ["IK_RUNNER_DISTRIBUTION"],
+                  "architecture": os.environ["IK_RUNNER_ARCHITECTURE"],
+                  "machine": os.environ["IK_RUNNER_MACHINE"],
+              },
+              "toolchain": {
+                  "cmake": os.environ["IK_CMAKE_VERSION"],
+                  "compiler_path": os.environ["IK_COMPILER_PATH"],
+                  "compiler": os.environ["IK_COMPILER_VERSION"],
+                  "glibc": os.environ["IK_GLIBC_VERSION"],
+                  "steam_os_compatibility": (
+                      "Not claimed from CI; install compatibility is reserved for "
+                      "the installed Steam Deck qualification."
+                  ),
+              },
+              "core": {
+                  "path": "lib/impartialkid_libretro.so",
+                  "sha256": os.environ["IK_CORE_SHA256"],
+              },
+          }
+          pathlib.Path(sys.argv[1]).write_text(
+              json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+          archive_members="$RUNNER_TEMP/impartialkid-candidate-members.txt"
+          printf '%s\n' \
+            "$root_name/LICENSE" \
+            "$root_name/THIRD-PARTY-NOTICES/libretro.h" \
+            "$root_name/docs/channel-f-ntsc.md" \
+            "$root_name/docs/es-de-channelf.xml" \
+            "$root_name/docs/steam-deck.md" \
+            "$root_name/lib/impartialkid_libretro.so" \
+            "$root_name/manifest.json" > "$archive_members"
+          tar --create --gzip --file "$archive_path" --directory "$stage_parent" \
+            --format=ustar --sort=name --mtime="@$source_epoch" \
+            --owner=0 --group=0 --numeric-owner --no-recursion \
+            --files-from="$archive_members"
+
+          archive_sha256="$(sha256sum "$archive_path" | awk '{print $1}')"
+          {
+            printf 'archive_name=%s\n' "$archive_name"
+            printf 'artifact_name=%s\n' "$artifact_name"
+            printf 'archive_path=%s\n' "$archive_path"
+            printf 'archive_sha256=%s\n' "$archive_sha256"
+            printf 'core_sha256=%s\n' "$core_sha256"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload the candidate once
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: ${{ steps.package.outputs.archive_path }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  verify-linux-candidate:
+    if: >-
+      success() &&
+      github.event_name == 'push' &&
+      github.repository == 'szTheory/impartialkid' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/gsd/phase-2-'))
+    needs: [public-build, private-paths, linux-candidate]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Confirm verifier checkout is the triggering source
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Configure the generated ABI harness
+        run: cmake -S . -B "$RUNNER_TEMP/impartialkid-candidate-verify-build" -DBUILD_TESTING=ON
+      - name: Build only the ABI harness and generated fixture
+        run: >-
+          cmake --build "$RUNNER_TEMP/impartialkid-candidate-verify-build"
+          --parallel 2 --target libretro_abi impartialkid_fixture
+      - name: Download the exact producer artifact by ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.linux-candidate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/impartialkid-candidate-download
+      - name: Smoke-test the downloaded archive and extracted production core
+        id: smoke
+        shell: bash
+        env:
+          EXPECTED_ARCHIVE_NAME: ${{ needs.linux-candidate.outputs.archive_name }}
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.linux-candidate.outputs.archive_sha256 }}
+          EXPECTED_CORE_SHA256: ${{ needs.linux-candidate.outputs.core_sha256 }}
+          EXPECTED_SOURCE_SHA: ${{ github.sha }}
+          EXPECTED_WORKFLOW: ${{ github.workflow }}
+          EXPECTED_RUN_ID: ${{ github.run_id }}
+          EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
+          EXPECTED_RUNNER_ARCHITECTURE: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          download_dir="$RUNNER_TEMP/impartialkid-candidate-download"
+          archive="$download_dir/$EXPECTED_ARCHIVE_NAME"
+          test -f "$archive"
+          test "$(find "$download_dir" -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 1
+          test "$(find "$download_dir" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 0
+          build_dir="$RUNNER_TEMP/impartialkid-candidate-verify-build"
+          tools/check-linux-candidate.sh "$archive" "$EXPECTED_ARCHIVE_SHA256" \
+            "$build_dir/libretro_abi" "$build_dir/channel-f.ikd"
+          manifest="$(tar -xOf "$archive" impartialkid-linux-x86_64/manifest.json)"
+          manifest_source_sha="$(printf '%s' "$manifest" | jq -er '.source_commit')"
+          manifest_workflow="$(printf '%s' "$manifest" | jq -er '.workflow')"
+          manifest_run_id="$(printf '%s' "$manifest" | jq -er '.run_id')"
+          manifest_run_attempt="$(printf '%s' "$manifest" | jq -er '.run_attempt')"
+          manifest_runner_arch="$(printf '%s' "$manifest" | jq -er '.runner.architecture')"
+          test "$manifest_source_sha" = "$EXPECTED_SOURCE_SHA"
+          test "$manifest_workflow" = "$EXPECTED_WORKFLOW"
+          test "$manifest_run_id" = "$EXPECTED_RUN_ID"
+          test "$manifest_run_attempt" = "$EXPECTED_RUN_ATTEMPT"
+          test "$manifest_runner_arch" = "$EXPECTED_RUNNER_ARCHITECTURE"
+          core_sha256="$(printf '%s' "$manifest" | jq -er '.core.sha256')"
+          test "$core_sha256" = "$EXPECTED_CORE_SHA256"
+          printf 'verified_core_sha256=%s\n' "$core_sha256" >> "$GITHUB_OUTPUT"
+      - name: Record verified candidate identity
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ needs.linux-candidate.outputs.artifact_id }}
+          ARTIFACT_URL: ${{ needs.linux-candidate.outputs.artifact_url }}
+          CONTAINER_DIGEST: ${{ needs.linux-candidate.outputs.container_digest }}
+          ARCHIVE_NAME: ${{ needs.linux-candidate.outputs.archive_name }}
+          ARCHIVE_SHA256: ${{ needs.linux-candidate.outputs.archive_sha256 }}
+          CORE_SHA256: ${{ steps.smoke.outputs.verified_core_sha256 }}
+        run: |
+          {
+            printf '## Verified Linux candidate\n\n'
+            printf -- '- Source commit: %s\n' "$EXPECTED_SHA"
+            printf -- '- Workflow run and attempt: %s / %s\n' "$RUN_ID" "$RUN_ATTEMPT"
+            printf -- '- Artifact ID: %s\n' "$ARTIFACT_ID"
+            printf -- '- Artifact: [%s](%s)\n' "$ARCHIVE_NAME" "$ARTIFACT_URL"
+            printf -- '- GitHub artifact container SHA-256: %s\n' "$CONTAINER_DIGEST"
+            printf -- '- Downloaded archive SHA-256: %s\n' "$ARCHIVE_SHA256"
+            printf -- '- Extracted production core SHA-256: %s\n' "$CORE_SHA256"
+            printf '\nThe downloaded archive passed path, type, checksum, ELF, dependency, symbol, diagnostic ABI, and production-media-refusal checks. SteamOS install compatibility remains for the owner qualification.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
