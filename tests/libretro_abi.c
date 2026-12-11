@@ -71,6 +71,7 @@ typedef bool (RETRO_CALLCONV *unserialize_fn)(const void *, size_t);
 typedef void (RETRO_CALLCONV *cheat_fn)(unsigned, bool, const char *);
 typedef void * (RETRO_CALLCONV *memory_data_fn)(unsigned);
 typedef size_t (RETRO_CALLCONV *memory_size_fn)(unsigned);
+typedef bool (RETRO_CALLCONV *test_snapshot_fn)(ik_snapshot *);
 
 typedef struct core_api {
     api_version_fn api_version;
@@ -93,6 +94,7 @@ typedef struct core_api {
     cheat_fn cheat_set;
     memory_data_fn memory_data;
     memory_size_fn memory_size;
+    test_snapshot_fn test_snapshot;
 } core_api;
 
 typedef struct frontend_state {
@@ -100,6 +102,9 @@ typedef struct frontend_state {
     unsigned poll_order, input_order, video_order, audio_order;
     bool accept_format, pressed, saw_xrgb8888;
     int callback_error;
+    int descriptor_error;
+    unsigned descriptor_count;
+    uint32_t joypad_pressed[2];
     size_t audio_frames;
     unsigned expected_width, expected_height;
     int no_game_supported;
@@ -143,6 +148,91 @@ static bool RETRO_CALLCONV host_environment(unsigned command, void *data)
         callback->log = host_log;
         return true;
     }
+    if (command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS) {
+        const struct retro_input_descriptor *descriptor =
+            (const struct retro_input_descriptor *)data;
+        unsigned seen[2] = {0u, 0u};
+        unsigned count = 0u;
+        while (count < 32u && descriptor[count].description != NULL) {
+            const struct retro_input_descriptor *item = &descriptor[count];
+            const char *expected_description = NULL;
+            if (item->port > 1u || item->device != RETRO_DEVICE_JOYPAD ||
+                item->index != 0u || item->id >= 32u ||
+                item->description[0] == '\0') {
+                frontend.descriptor_error = 1;
+            } else {
+                seen[item->port] |= 1u << item->id;
+                if (item->port == 0u && item->id == RETRO_DEVICE_ID_JOYPAD_L2)
+                    expected_description = "Panel: TIME";
+                else if (item->port == 0u && item->id == RETRO_DEVICE_ID_JOYPAD_SELECT)
+                    expected_description = "Panel: MODE";
+                else if (item->port == 0u && item->id == RETRO_DEVICE_ID_JOYPAD_R2)
+                    expected_description = "Panel: HOLD";
+                else if (item->port == 0u && item->id == RETRO_DEVICE_ID_JOYPAD_START)
+                    expected_description = "Panel: START";
+                else if (item->id == RETRO_DEVICE_ID_JOYPAD_UP)
+                    expected_description = item->port == 0u ? "Right hand: Forward" :
+                                                               "Left hand: Forward";
+                else if (item->id == RETRO_DEVICE_ID_JOYPAD_DOWN)
+                    expected_description = item->port == 0u ? "Right hand: Back" :
+                                                               "Left hand: Back";
+                else if (item->id == RETRO_DEVICE_ID_JOYPAD_LEFT)
+                    expected_description = item->port == 0u ? "Right hand: Left" :
+                                                               "Left hand: Left";
+                else if (item->id == RETRO_DEVICE_ID_JOYPAD_RIGHT)
+                    expected_description = item->port == 0u ? "Right hand: Right" :
+                                                               "Left hand: Right";
+                else if (item->id == RETRO_DEVICE_ID_JOYPAD_L)
+                    expected_description = item->port == 0u ? "Right hand: Counter-clockwise" :
+                                                               "Left hand: Counter-clockwise";
+                else if (item->id == RETRO_DEVICE_ID_JOYPAD_R)
+                    expected_description = item->port == 0u ? "Right hand: Clockwise" :
+                                                               "Left hand: Clockwise";
+                else if (item->id == RETRO_DEVICE_ID_JOYPAD_A)
+                    expected_description = item->port == 0u ? "Right hand: Pull" :
+                                                               "Left hand: Pull";
+                else if (item->id == RETRO_DEVICE_ID_JOYPAD_B)
+                    expected_description = item->port == 0u ? "Right hand: Push" :
+                                                               "Left hand: Push";
+                if (expected_description == NULL ||
+                    strcmp(item->description, expected_description) != 0) {
+                    frontend.descriptor_error = 1;
+                }
+                if ((item->port == 0u &&
+                     (strncmp(item->description, "Right hand:", 11u) != 0 &&
+                      strncmp(item->description, "Panel:", 6u) != 0)) ||
+                    (item->port == 1u &&
+                     strncmp(item->description, "Left hand:", 10u) != 0)) {
+                    frontend.descriptor_error = 1;
+                }
+            }
+            ++count;
+        }
+        if (count != 20u || seen[0] != ((1u << RETRO_DEVICE_ID_JOYPAD_UP) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_DOWN) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_LEFT) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_A) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_B) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_L) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_R) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_L2) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_R2) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_SELECT) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_START)) ||
+            seen[1] != ((1u << RETRO_DEVICE_ID_JOYPAD_UP) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_DOWN) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_LEFT) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_A) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_B) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_L) |
+            (1u << RETRO_DEVICE_ID_JOYPAD_R))) {
+            frontend.descriptor_error = 1;
+        }
+        frontend.descriptor_count = count;
+        return true;
+    }
     if (command != RETRO_ENVIRONMENT_SET_PIXEL_FORMAT) {
         return false;
     }
@@ -173,12 +263,12 @@ static int16_t RETRO_CALLCONV host_input_state(unsigned port, unsigned device,
 {
     ++frontend.inputs;
     frontend.input_order = ++frontend.sequence;
-    if (port != 0u || device != RETRO_DEVICE_JOYPAD || index != 0u ||
-        id != RETRO_DEVICE_ID_JOYPAD_A) {
+    if (port > 1u || device != RETRO_DEVICE_JOYPAD || index != 0u || id >= 32u) {
         frontend.callback_error = 1;
         return 0;
     }
-    return frontend.pressed ? 1 : 0;
+    return (frontend.pressed && port == 0u && id == RETRO_DEVICE_ID_JOYPAD_A) ||
+           (frontend.joypad_pressed[port] & (1u << id)) != 0u ? 1 : 0;
 }
 
 static void RETRO_CALLCONV host_video(const void *data, unsigned width,
@@ -329,6 +419,7 @@ static int load_channel_api(module_handle module, core_api *api)
     LOAD_SYMBOL(module, "retro_set_audio_sample_batch", api->set_audio_batch);
     LOAD_SYMBOL(module, "retro_set_input_poll", api->set_input_poll);
     LOAD_SYMBOL(module, "retro_set_input_state", api->set_input_state);
+    LOAD_SYMBOL(module, "retro_set_controller_port_device", api->controller);
     LOAD_SYMBOL(module, "retro_init", api->init);
     LOAD_SYMBOL(module, "retro_deinit", api->deinit);
     LOAD_SYMBOL(module, "retro_get_system_av_info", api->av_info);
@@ -355,7 +446,8 @@ static int prepare_channel_frontend(const char *directory, core_api *api)
     api->set_input_poll(host_input_poll);
     api->set_input_state(host_input_state);
     api->init();
-    return frontend.no_game_supported;
+    return frontend.no_game_supported && frontend.descriptor_count == 20u &&
+           !frontend.descriptor_error;
 }
 
 static int check_channel_av(core_api *api)
@@ -411,6 +503,7 @@ static int run_channel_f_no_content(const char *production_path,
         (void)fail("generated original-profile module could not be loaded");
         goto cleanup;
     }
+    LOAD_SYMBOL(module, "ik_libretro_test_snapshot", api.test_snapshot);
     memset(&frontend, 0, sizeof(frontend));
     if (!prepare_channel_frontend(directory, &api)) {
         (void)fail("frontend did not accept Start Core support");
@@ -471,7 +564,7 @@ static int run_channel_f_no_content(const char *production_path,
     frontend.expected_height = NO_CONTENT_HEIGHT;
     api.run();
     if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
-        frontend.audio_frames != 792u || frontend.pixels[0] != UINT32_C(0x00ffffff) ||
+        frontend.audio_frames != 792u || frontend.pixels[0] != UINT32_C(0x0000ff00) ||
         frontend.pixels[1] != 0u) {
         (void)fail("generated PSU 1 to PSU 2 guest did not emit the literal first frame");
         goto cleanup;
@@ -481,6 +574,83 @@ static int run_channel_f_no_content(const char *production_path,
             (void)fail("silent PSU output produced a nonzero PCM sample");
             goto cleanup;
         }
+    }
+    {
+        struct input_case {
+            unsigned port;
+            unsigned id;
+            unsigned target;
+            uint8_t expected;
+        };
+        static const struct input_case input_cases[] = {
+            {0u, RETRO_DEVICE_ID_JOYPAD_RIGHT, 0u, 0x01u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_LEFT, 0u, 0x02u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_DOWN, 0u, 0x04u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_UP, 0u, 0x08u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_L, 0u, 0x10u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_R, 0u, 0x20u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_A, 0u, 0x40u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_B, 0u, 0x80u},
+            {1u, RETRO_DEVICE_ID_JOYPAD_RIGHT, 1u, 0x01u},
+            {1u, RETRO_DEVICE_ID_JOYPAD_LEFT, 1u, 0x02u},
+            {1u, RETRO_DEVICE_ID_JOYPAD_DOWN, 1u, 0x04u},
+            {1u, RETRO_DEVICE_ID_JOYPAD_UP, 1u, 0x08u},
+            {1u, RETRO_DEVICE_ID_JOYPAD_L, 1u, 0x10u},
+            {1u, RETRO_DEVICE_ID_JOYPAD_R, 1u, 0x20u},
+            {1u, RETRO_DEVICE_ID_JOYPAD_A, 1u, 0x40u},
+            {1u, RETRO_DEVICE_ID_JOYPAD_B, 1u, 0x80u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_L2, 2u, 0x01u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_SELECT, 2u, 0x02u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_R2, 2u, 0x04u},
+            {0u, RETRO_DEVICE_ID_JOYPAD_START, 2u, 0x08u}
+        };
+        size_t input_index;
+        ik_snapshot snapshot;
+
+        for (input_index = 0u;
+             input_index < sizeof(input_cases) / sizeof(input_cases[0]); ++input_index) {
+            const struct input_case *input_case = &input_cases[input_index];
+            uint8_t right = 0u, left = 0u, panel = 0u;
+            clear_capture(false);
+            frontend.joypad_pressed[input_case->port] = 1u << input_case->id;
+            api.run();
+            if (input_case->target == 0u) right = input_case->expected;
+            else if (input_case->target == 1u) left = input_case->expected;
+            else panel = input_case->expected;
+            if (frontend.callback_error || frontend.videos != 1u ||
+                frontend.batches != 1u || !api.test_snapshot(&snapshot) ||
+                snapshot.right_hand_pressed != right ||
+                snapshot.left_hand_pressed != left || snapshot.panel_pressed != panel) {
+                (void)fail("libretro single-button mapping did not reach its typed native input field");
+                goto cleanup;
+            }
+        }
+
+        api.controller(0u, RETRO_DEVICE_NONE);
+        clear_capture(false);
+        frontend.joypad_pressed[0] = 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+        frontend.joypad_pressed[1] = 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
+        api.run();
+        if (!api.test_snapshot(&snapshot) || frontend.callback_error ||
+            snapshot.right_hand_pressed != 0u || snapshot.panel_pressed != 0u ||
+            snapshot.left_hand_pressed != 0x02u) {
+            (void)fail("port 0 disconnect disabled the still-connected left hand");
+            goto cleanup;
+        }
+        api.controller(0u, RETRO_DEVICE_JOYPAD);
+        api.controller(1u, RETRO_DEVICE_NONE);
+        api.controller(2u, RETRO_DEVICE_NONE);
+        clear_capture(false);
+        frontend.joypad_pressed[0] = 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+        frontend.joypad_pressed[1] = 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
+        api.run();
+        if (!api.test_snapshot(&snapshot) || frontend.callback_error ||
+            snapshot.right_hand_pressed != 0x01u ||
+            snapshot.left_hand_pressed != 0u || snapshot.panel_pressed != 0u) {
+            (void)fail("port 1 disconnect disabled the still-connected right hand");
+            goto cleanup;
+        }
+        api.controller(1u, RETRO_DEVICE_JOYPAD);
     }
     make_cart_pair(psu1, psu2);
     make_cart_image(cart);
@@ -516,7 +686,7 @@ static int run_channel_f_no_content(const char *production_path,
         api.run();
         if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
             frontend.audio_frames != 792u || frontend.pixels[0] != 0u ||
-            frontend.pixels[1] != UINT32_C(0x00ffffff)) {
+            frontend.pixels[1] != UINT32_C(0x0000ff00)) {
             (void)fail("generated cart was not fetched at 0x0800 for its distinct first frame");
             goto cleanup;
         }
@@ -726,6 +896,9 @@ static void clear_capture(bool pressed)
     frontend.audio_frames = 0u;
     frontend.callback_error = 0;
     frontend.pressed = pressed;
+    frontend.joypad_pressed[0] = pressed ?
+        (1u << RETRO_DEVICE_ID_JOYPAD_A) : 0u;
+    frontend.joypad_pressed[1] = 0u;
     memset(frontend.pixels, 0, sizeof(frontend.pixels));
     memset(frontend.stereo, 0, sizeof(frontend.stereo));
     memset(frontend.scalar, 0, sizeof(frontend.scalar));

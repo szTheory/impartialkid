@@ -31,6 +31,8 @@ extern "C" {
 #define IK_AUDIO_CHANNELS 1u
 #define IK_AUDIO_MAX_SAMPLES_PER_FRAME 801u
 #define IK_INPUT_BUTTON_MASK 0x3fu
+#define IK_CHANNEL_F_PANEL_BUTTON_MASK 0x0fu
+#define IK_CHANNEL_F_HAND_BUTTON_MASK 0xffu
 
 typedef struct ik_machine ik_machine;
 
@@ -44,6 +46,15 @@ typedef struct ik_channel_f_media {
     ik_byte_span psu2;
     ik_byte_span cart;
 } ik_channel_f_media;
+
+/* Active-high physical inputs. Panel bits follow port 0 pins (TIME, MODE,
+ * HOLD, START); hand bits follow port 1/4 pins (right, left, back, forward,
+ * counter-clockwise, clockwise, pull, push). */
+typedef struct ik_channel_f_input {
+    uint8_t panel_pressed;
+    uint8_t right_hand_pressed;
+    uint8_t left_hand_pressed;
+} ik_channel_f_input;
 
 typedef void *(*ik_alloc_fn)(void *context, size_t size);
 typedef void (*ik_free_fn)(void *context, void *allocation);
@@ -94,6 +105,7 @@ typedef struct ik_snapshot {
     int image_loaded;
     int reset_complete;
     uint8_t accumulator;
+    uint8_t w;
     uint8_t isar;
     uint8_t scratchpad[IK_SCRATCHPAD_SIZE];
     uint16_t pc0;
@@ -102,7 +114,11 @@ typedef struct ik_snapshot {
     uint16_t dc1;
     uint8_t last_input_value;
     uint8_t input_pressed;
+    uint8_t panel_pressed;
+    uint8_t right_hand_pressed;
+    uint8_t left_hand_pressed;
     int tone_enabled;
+    uint8_t tone_selector;
     int completed_frame_available;
 } ik_snapshot;
 
@@ -125,11 +141,9 @@ typedef struct ik_audio_info {
 } ik_audio_info;
 
 /* Supplying neither allocator callback selects malloc/free. Supplying exactly
- * one callback is rejected. One guest cycle is one F8 Phi period. Runs retire
- * whole instructions; an instruction that does not fit the remaining budget
- * is left pending. A frame is emitted after the first retired instruction that
- * reaches the rational 100100/3-Phi boundary; the small instruction overrun is
- * carried into the next frame. */
+ * one callback is rejected. Original-profile guest cycles are F8 Phi periods;
+ * IKD1 uses its legacy diagnostic timing units. Runs retire whole instructions;
+ * an instruction that does not fit the remaining budget is left pending. */
 ik_status ik_machine_create(ik_machine **out_machine, ik_allocator allocator);
 void ik_machine_destroy(ik_machine *machine);
 ik_status ik_machine_load(ik_machine *machine, const uint8_t *image, size_t image_size);
@@ -138,19 +152,24 @@ ik_status ik_machine_load(ik_machine *machine, const uint8_t *image, size_t imag
 ik_status ik_machine_load_channel_f(ik_machine *machine,
                                     const ik_channel_f_media *media);
 ik_status ik_machine_cold_reset(ik_machine *machine);
-/* Host input bits are active-high pressed flags. Six FVE controller inputs are
- * represented; F8 port 1 reads the corresponding active-low pin level when
- * the guest executes IN/INS. */
+/* Host input bits are active-high pressed flags. The compatibility setter
+ * represents the six Phase 1 diagnostic controls (and maps their low six bits
+ * to the original right hand). The typed Channel F setter represents four
+ * panel buttons and eight buttons on each hand; guest IN/INS reads active-low
+ * pin levels through original ports 0, 1, and 4. */
 ik_status ik_machine_set_input(ik_machine *machine, uint8_t pressed_mask);
+ik_status ik_machine_set_channel_f_input(ik_machine *machine,
+                                         const ik_channel_f_input *input);
 ik_status ik_machine_run(ik_machine *machine, uint64_t guest_cycle_budget,
                          ik_run_result *out_result);
 ik_status ik_machine_snapshot(const ik_machine *machine, ik_snapshot *out_snapshot);
-/* Copy the most recently completed frame to caller storage. Video is RGB24,
- * 128x64, pitch 384 bytes, with diagnostic palette black/blue/red/white for
- * guest colors 0/1/2/3. Audio is signed 16-bit mono at 48 kHz. Its sample count
- * follows the rational 60000/1001 frame schedule (800 or 801 samples). Output
- * calls do not consume a frame; data remains available until the next frame,
- * reset, or image load. An undersized buffer is rejected without partial copy. */
+/* Copy the most recently completed frame to caller storage. IKD1 is RGB24,
+ * 128x64 with its diagnostic palette and 60000/1001 cadence. The original
+ * profile is a cropped 102x58 RGB24 view with Channel F palette selection and
+ * NTSC cadence. Both profiles expose signed 16-bit mono at 48 kHz; libretro
+ * duplicates original-profile samples at its stereo ABI edge. Output calls do
+ * not consume a frame; data remains available until the next frame, reset, or
+ * image load. An undersized buffer is rejected without partial copy. */
 ik_status ik_machine_video(const ik_machine *machine, uint8_t *pixels,
                            size_t capacity, ik_video_info *out_info);
 ik_status ik_machine_audio(const ik_machine *machine, int16_t *samples,

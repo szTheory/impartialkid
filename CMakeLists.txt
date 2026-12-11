@@ -73,6 +73,12 @@ if(BUILD_TESTING)
     target_link_libraries(diagnostic_devices PRIVATE impartialkid_machine)
     ik_enable_warnings(diagnostic_devices)
 
+    add_executable(channel_f_machine tests/channel_f_machine.c)
+    target_link_libraries(channel_f_machine PRIVATE impartialkid_machine)
+    ik_enable_warnings(channel_f_machine)
+    add_test(NAME channel_f_f8 COMMAND channel_f_machine)
+    add_test(NAME channel_f_devices COMMAND channel_f_machine --devices)
+
     add_executable(libretro_abi tests/libretro_abi.c)
     target_include_directories(libretro_abi PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro"
@@ -219,7 +225,7 @@ if(BUILD_TESTING)
     set_tests_properties(staged_diagnostic PROPERTIES TIMEOUT 180)
 
     set(IK_REQUIRED_TESTS
-        f8_reset_cart diagnostic_devices diagnostic_replay
+        channel_f_f8 channel_f_devices f8_reset_cart diagnostic_devices diagnostic_replay
         machine_rule_negative_control libretro_abi channel_f_no_content
         production_media_refusal staged_diagnostic)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)

@@ -67,46 +67,99 @@ span of 63,488 bytes. Known unsupported board tuples are checked before that
 smaller mapping limit; unknown content is scanned only up to 262,144 bytes.
 
 For empty or out-of-image cartridge reads, this implementation returns `0xff`
-as a deterministic compatibility convention matching the independently
-observed [MAME slot behavior](https://github.com/mamedev/mame/blob/954def46685cd0276671138fbd032036b1a771fb/src/devices/bus/chanf/slot.cpp).
-The F8 guide describes a bidirectional data bus but does not guarantee an
-electrical value for a floating, unpopulated socket. Therefore `0xff` is not
-claimed as a primary-source hardware measurement; physical qualification may
-refine it.
+as a deterministic idle convention. The F8 guide describes a bidirectional data
+bus but does not guarantee an electrical value for a floating, unpopulated
+socket. Therefore `0xff` is not claimed as a primary-source hardware
+measurement; physical qualification may refine it.
 
-## Initial NTSC A/V profile
+## F3850 execution model
 
-The service-board schematic shows the colorburst source and divider/counter
-nets used by horizontal and vertical timing ([Fairchild FVE100 schematic,
-sheets 1–2](https://seanriddle.com/fairchild_schematics.pdf)). The F8 guide's
-clock section and the schematic support a CPU Phi rate of 3,579,545 / 2 Hz.
-For an independent timing comparison, the NTSC model in the [MAME driver](https://github.com/mamedev/mame/blob/954def46685cd0276671138fbd032036b1a771fb/src/mame/fairchild/channelf.cpp)
+The original profile implements the F3850 opcode families and W status bits
+from Fairchild's [F8 Guide to Programming (1976), opcode, status, ROMC and
+timing tables](https://www.bitsavers.org/components/fairchild/f8/67095664_F8_Guide_To_Programming_1976.pdf)
+and the [F8 User's Guide (May 1976)](https://bitsavers.trailing-edge.com/components/fairchild/f8/67095665B_F8_Users_Guide_May76.pdf).
+The source-derived witness lists every encoding, reserved disposition, length,
+Phi count and affected flags; directed cases cover ROMC counters, signed branch
+bases, call/return, ISAR wrapping, decimal and binary flags, DI/EI, and bounded
+retirement. ROMC 01 uses the displacement byte address as its base without
+increment; untaken conditional branches use ROMC 03 and increment over that
+byte. The console has no modeled external interrupt source, so DI/EI update the
+instruction-visible inhibit bit while no interrupt vector is fabricated.
+
+One original guest cycle is one Phi period at 3,579,545 / 2 Hz. Instruction
+effects retire atomically; an instruction that crosses a frame boundary carries
+its Phi overrun into the next frame. The FVE100 board schematic identifies the
+colorburst source and horizontal/vertical divider paths ([Fairchild FVE100
+schematic, sheets 1–2](https://seanriddle.com/fairchild_schematics.pdf)). As a
+secondary raster comparison, the [MAME Channel F model](https://github.com/mamedev/mame/blob/954def46685cd0276671138fbd032036b1a771fb/src/mame/fairchild/channelf.cpp)
 uses a 3.579545 MHz color reference, 256 × 264 total raster and pixel clock
-3,579,545 × 8 / 7. That yields 29,568 CPU Phi cycles per frame and about
-60.5307 frames per second. The driver is a comparison model, not a primary
-hardware witness.
+3,579,545 × 8 / 7. These values yield 29,568 Phi periods per frame and
+60.5307 frames per second. This is a software timing model, not a physical
+console measurement.
 
-The original profile retains a 128 × 64 logical backing plane and exposes a
-102 × 58 crop beginning at logical cell `(4, 4)`, with a 16:9 frontend aspect.
-This crop converts the driver's visible raster near `(8,16)` to two-pixel-wide
-and four-line-high logical cells. The dimensions also agree with the secondary
-[VESwiki resolution](https://channelf.se/veswiki/index.php?title=Resolution)
-and [video RAM notes](https://channelf.se/veswiki/index.php?title=VRAM). The
-diagnostic continues to expose its independent 128 × 64, 60000/1001 profile.
+## Video and sound model
 
-The generated first-frame witness writes one foreground cell and checks a white
-pixel on a black background. The FVE100 schematic independently identifies
-foreground/background and color-data signal paths. Full color selection and
-palette timing remain for the next machine-device slice and Deck qualification;
-the two-color witness is not a complete palette claim. A silent guest produces
-signed 16-bit mono at 48 kHz with all samples zero. The derived count is
-48,000 × 29,568 / 1,789,772.5 ≈ 792.9857 samples per frame, so the first two
-frames contain 792 and 793 samples. Non-silent tone shape and pacing have not
-been qualified by this media-loader slice.
+The deterministic machine keeps a 128 × 64 logical backing plane and exposes a
+102 × 58 crop from logical cell `(4, 4)` with a 16:9 frontend aspect. This
+corresponds to the model's visible raster near `(8, 16)`, represented as two
+horizontal pixels and four raster lines per logical cell. The crop also agrees
+with the secondary [VESwiki resolution](https://channelf.se/veswiki/index.php?title=Resolution)
+and [video RAM notes](https://channelf.se/veswiki/index.php?title=VRAM). For each
+logical row, cells 125 and 126 select the background among black, light gray,
+light blue and light green. Nonzero pixel values select blue, red and green
+foreground. The FVE100 schematic identifies the color-data and foreground /
+background paths; these RGB values are a deterministic digital palette model,
+not calibrated analog output measurements.
+
+The board's sound divider and selector paths motivate three deterministic
+square-wave periods of 1,820, 3,640 and 14,560 Phi periods. At the NTSC Phi
+rate these are about 983.4, 491.7 and 122.9 Hz. Selector `00` is silent. A P5
+write selects or retriggers a tone with a 50 ms linear envelope; the chosen
+shape, amplitude and decay are a reproducible software model of the board path,
+not measured speaker acoustics. The native API returns signed 16-bit mono at
+48 kHz; libretro duplicates the samples into stereo at the ABI edge. The exact
+rational frame average is 792.9857 samples, with 792 and 793 samples in the
+first two frames and 475,791 samples across 600 frames.
+
+Generated tests independently check VRAM strobe gating, palette cells, crop
+edges, active-low inputs, tone periods and decay, long-run sample counts, and
+reset/replay. The diagnostic profile retains its existing 128 × 64,
+60000/1001 video and audio behavior.
+
+## Controls and installed-frontend qualification
+
+Each hand is a separate libretro joypad port. Both ports map D-pad directions
+to movement, L/R to counter-clockwise/clockwise, and A/B to pull/push.
+Port 0 also maps L2 to TIME, Select to MODE, R2 to HOLD and Start to START.
+Static `RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS` entries label every action so
+the frontend can remap them. A disconnected hand stops polling only that port;
+the other controller and panel remain independent. The native API receives a
+typed state with four panel bits and eight bits per hand.
+
+No Deck, RetroArch owner session, physical console, or owner cartridge was
+observed during this plan. Use the following bounded smoke procedure on the
+installed frontend before claiming owner playability:
+
+1. With rewind, run-ahead and fast-forward off, load Start Core and each
+   supported ROM-only game you intend to qualify. Require recognizable content
+   within 10 seconds for each load.
+2. Run the supported cartridge continuously for 60 seconds. Record the
+   advertised cadence and frontend FPS at 15, 30 and 60 seconds. Each reading
+   must be within the larger of 1 FPS or 2% of 60.5307 FPS.
+3. Require no visible stall longer than 0.25 seconds and no audio underrun or
+   unintended gap longer than 0.25 seconds after initial load. If the frontend
+   has no underrun counter, repeatedly trigger sound at 15, 30 and 60 seconds;
+   each trigger must be audible without crackle or dropout. Record frontend
+   resampling settings if its UI exposes them.
+
+These checks are pending an installed-frontend observation; the generated
+native and dynamic-ABI tests do not establish Deck performance or physical
+hardware accuracy.
 
 ## Sources
 
 - [Fairchild F8 User's Guide, May 1976](https://bitsavers.trailing-edge.com/components/fairchild/f8/67095665B_F8_Users_Guide_May76.pdf)
+- [Fairchild F8 Guide to Programming, 1976](https://www.bitsavers.org/components/fairchild/f8/67095664_F8_Guide_To_Programming_1976.pdf)
 - [Fairchild VES service manual](https://archive.org/details/Fairchild_VES_Service_Manual_1976_Fairchild)
 - [Fairchild FVE100 service schematic](https://seanriddle.com/fairchild_schematics.pdf)
 - [MAME Channel F driver and software list, revision `954def46685cd0276671138fbd032036b1a771fb`](https://github.com/mamedev/mame/tree/954def46685cd0276671138fbd032036b1a771fb)

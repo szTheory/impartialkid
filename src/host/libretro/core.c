@@ -30,6 +30,8 @@ typedef struct libretro_core {
     ik_machine *machine;
     int initialized;
     int original_profile;
+    unsigned controller_device[2];
+    int controller_device_set[2];
     uint8_t rgb[IK_VIDEO_BUFFER_SIZE];
     uint32_t xrgb[IK_VIDEO_WIDTH * IK_VIDEO_HEIGHT];
     int16_t mono[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
@@ -37,6 +39,42 @@ typedef struct libretro_core {
 } libretro_core;
 
 static libretro_core core;
+
+static const struct retro_input_descriptor input_descriptors[] = {
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_UP, "Right hand: Forward"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_DOWN, "Right hand: Back"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_LEFT, "Right hand: Left"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right hand: Right"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_L, "Right hand: Counter-clockwise"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_R, "Right hand: Clockwise"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_A, "Right hand: Pull"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_B, "Right hand: Push"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_L2, "Panel: TIME"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_SELECT, "Panel: MODE"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_R2, "Panel: HOLD"},
+    {0u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_START, "Panel: START"},
+    {1u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_UP, "Left hand: Forward"},
+    {1u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_DOWN, "Left hand: Back"},
+    {1u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left hand: Left"},
+    {1u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Left hand: Right"},
+    {1u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_L, "Left hand: Counter-clockwise"},
+    {1u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_R, "Left hand: Clockwise"},
+    {1u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_A, "Left hand: Pull"},
+    {1u, RETRO_DEVICE_JOYPAD, 0u, RETRO_DEVICE_ID_JOYPAD_B, "Left hand: Push"},
+    {0u, 0u, 0u, 0u, NULL}
+};
+
+static const unsigned hand_button_ids[8] = {
+    RETRO_DEVICE_ID_JOYPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_LEFT,
+    RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_UP,
+    RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R,
+    RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B
+};
+
+static const unsigned panel_button_ids[4] = {
+    RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_SELECT,
+    RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_ID_JOYPAD_START
+};
 
 static void report_error(const char *message)
 {
@@ -171,6 +209,8 @@ RETRO_API void retro_set_environment(retro_environment_t callback)
     if (core.environment != NULL) {
         (void)core.environment(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
                                &support_no_game);
+        (void)core.environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
+                               (void *)input_descriptors);
     }
 }
 
@@ -202,7 +242,13 @@ RETRO_API void retro_set_input_state(retro_input_state_t callback)
 RETRO_API void retro_init(void)
 {
     struct retro_log_callback callback;
+    unsigned port;
     core.log = NULL;
+    for (port = 0u; port < 2u; ++port) {
+        if (!core.controller_device_set[port]) {
+            core.controller_device[port] = RETRO_DEVICE_JOYPAD;
+        }
+    }
     if (core.environment != NULL &&
         core.environment(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &callback)) {
         core.log = callback.log;
@@ -223,6 +269,10 @@ RETRO_API void retro_deinit(void)
     core.input_state = NULL;
     core.log = NULL;
     core.original_profile = 0;
+    core.controller_device[0] = RETRO_DEVICE_NONE;
+    core.controller_device[1] = RETRO_DEVICE_NONE;
+    core.controller_device_set[0] = 0;
+    core.controller_device_set[1] = 0;
 }
 
 RETRO_API void retro_get_system_info(struct retro_system_info *info)
@@ -252,8 +302,38 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info)
 
 RETRO_API void retro_set_controller_port_device(unsigned port, unsigned device)
 {
-    (void)port;
-    (void)device;
+    if (port < 2u) {
+        core.controller_device[port] = device;
+        core.controller_device_set[port] = 1;
+    }
+}
+
+static int joypad_button(unsigned port, unsigned id)
+{
+    if (port >= 2u || core.input_state == NULL ||
+        (core.controller_device[port] & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD) {
+        return 0;
+    }
+    return core.input_state(port, RETRO_DEVICE_JOYPAD, 0u, id) != 0;
+}
+
+static void poll_channel_f_input(ik_channel_f_input *input)
+{
+    unsigned bit;
+    memset(input, 0, sizeof(*input));
+    for (bit = 0u; bit < 8u; ++bit) {
+        if (joypad_button(0u, hand_button_ids[bit])) {
+            input->right_hand_pressed = (uint8_t)(input->right_hand_pressed | (1u << bit));
+        }
+        if (joypad_button(1u, hand_button_ids[bit])) {
+            input->left_hand_pressed = (uint8_t)(input->left_hand_pressed | (1u << bit));
+        }
+    }
+    for (bit = 0u; bit < 4u; ++bit) {
+        if (joypad_button(0u, panel_button_ids[bit])) {
+            input->panel_pressed = (uint8_t)(input->panel_pressed | (1u << bit));
+        }
+    }
 }
 
 RETRO_API void retro_reset(void)
@@ -269,6 +349,7 @@ RETRO_API void retro_run(void)
     ik_video_info video_info;
     ik_audio_info audio_info;
     uint8_t pressed = 0u;
+    ik_channel_f_input channel_f_input;
     size_t sample;
 
     if (!core.initialized || core.machine == NULL) {
@@ -277,12 +358,20 @@ RETRO_API void retro_run(void)
     if (core.input_poll != NULL) {
         core.input_poll();
     }
-    if (core.input_state != NULL &&
-        core.input_state(0u, RETRO_DEVICE_JOYPAD, 0u,
-                         RETRO_DEVICE_ID_JOYPAD_A) != 0) {
-        pressed = 1u;
+    if (core.original_profile) {
+        poll_channel_f_input(&channel_f_input);
+        if (ik_machine_set_channel_f_input(core.machine, &channel_f_input) != IK_STATUS_OK) {
+            report_error("machine rejected original-profile input");
+            return;
+        }
+    } else {
+        if (joypad_button(0u, RETRO_DEVICE_ID_JOYPAD_A)) pressed = 1u;
+        if (ik_machine_set_input(core.machine, pressed) != IK_STATUS_OK) {
+            report_error("machine rejected diagnostic input");
+            return;
+        }
     }
-    if (ik_machine_set_input(core.machine, pressed) != IK_STATUS_OK ||
+    if (
         ik_machine_run(core.machine, IK_LIBRETRO_FRAME_BUDGET, &result) != IK_STATUS_OK) {
         report_error("machine rejected input or run request");
         return;
@@ -466,3 +555,11 @@ RETRO_API size_t retro_get_memory_size(unsigned id)
     (void)id;
     return 0u;
 }
+
+#ifdef IK_CHANNEL_F_TEST_IDENTITIES
+RETRO_API bool ik_libretro_test_snapshot(ik_snapshot *snapshot)
+{
+    return core.machine != NULL &&
+           ik_machine_snapshot(core.machine, snapshot) == IK_STATUS_OK;
+}
+#endif
