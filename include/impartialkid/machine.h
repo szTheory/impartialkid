@@ -1,0 +1,142 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#ifndef IMPARTIALKID_MACHINE_H
+#define IMPARTIALKID_MACHINE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define IK_FIRMWARE_WINDOW_SIZE 2048u
+#define IK_CARTRIDGE_WINDOW_SIZE 2048u
+#define IK_IMAGE_HEADER_SIZE 4u
+#define IK_IMAGE_SIZE (IK_IMAGE_HEADER_SIZE + IK_FIRMWARE_WINDOW_SIZE + IK_CARTRIDGE_WINDOW_SIZE)
+#define IK_SCRATCHPAD_SIZE 64u
+#define IK_VIDEO_WIDTH 128u
+#define IK_VIDEO_HEIGHT 64u
+#define IK_VIDEO_BYTES_PER_PIXEL 3u
+#define IK_VIDEO_PITCH (IK_VIDEO_WIDTH * IK_VIDEO_BYTES_PER_PIXEL)
+#define IK_VIDEO_BUFFER_SIZE (IK_VIDEO_PITCH * IK_VIDEO_HEIGHT)
+#define IK_AUDIO_SAMPLE_RATE 48000u
+#define IK_AUDIO_CHANNELS 1u
+#define IK_AUDIO_MAX_SAMPLES_PER_FRAME 801u
+#define IK_INPUT_BUTTON_MASK 0x3fu
+
+typedef struct ik_machine ik_machine;
+
+typedef void *(*ik_alloc_fn)(void *context, size_t size);
+typedef void (*ik_free_fn)(void *context, void *allocation);
+
+typedef struct ik_allocator {
+    ik_alloc_fn allocate;
+    ik_free_fn release;
+    void *context;
+} ik_allocator;
+
+typedef enum ik_status {
+    IK_STATUS_OK = 0,
+    IK_STATUS_INVALID_ARGUMENT,
+    IK_STATUS_INVALID_STATE,
+    IK_STATUS_INVALID_IMAGE,
+    IK_STATUS_OUT_OF_MEMORY,
+    IK_STATUS_IO_ERROR
+} ik_status;
+
+typedef enum ik_stop_reason {
+    IK_STOP_NONE = 0,
+    IK_STOP_BUDGET,
+    IK_STOP_FRAME,
+    IK_STOP_ILLEGAL_OPCODE,
+    IK_STOP_UNMAPPED_FETCH,
+    IK_STOP_UNMAPPED_DATA
+} ik_stop_reason;
+
+typedef struct ik_run_result {
+    ik_status status;
+    ik_stop_reason stop_reason;
+    uint64_t guest_cycles;
+    uint16_t first_fetch;
+    uint16_t first_cartridge_fetch;
+    uint16_t last_fetch;
+    uint8_t last_opcode;
+    int frame_completed;
+    uint16_t pc0;
+    uint16_t pc1;
+    uint16_t dc0;
+    uint16_t dc1;
+} ik_run_result;
+
+typedef struct ik_snapshot {
+    int image_loaded;
+    int reset_complete;
+    uint8_t accumulator;
+    uint8_t isar;
+    uint8_t scratchpad[IK_SCRATCHPAD_SIZE];
+    uint16_t pc0;
+    uint16_t pc1;
+    uint16_t dc0;
+    uint16_t dc1;
+    uint8_t last_input_value;
+    uint8_t input_pressed;
+    int tone_enabled;
+    int completed_frame_available;
+} ik_snapshot;
+
+typedef enum ik_pixel_format {
+    IK_PIXEL_FORMAT_RGB24 = 1
+} ik_pixel_format;
+
+typedef struct ik_video_info {
+    ik_pixel_format format;
+    uint32_t width;
+    uint32_t height;
+    size_t pitch;
+    size_t byte_count;
+} ik_video_info;
+
+typedef struct ik_audio_info {
+    uint32_t sample_rate;
+    uint32_t channels;
+    size_t sample_count;
+} ik_audio_info;
+
+/* Supplying neither allocator callback selects malloc/free. Supplying exactly
+ * one callback is rejected. One guest cycle is one F8 Phi period. Runs retire
+ * whole instructions; an instruction that does not fit the remaining budget
+ * is left pending. A frame is emitted after the first retired instruction that
+ * reaches the rational 100100/3-Phi boundary; the small instruction overrun is
+ * carried into the next frame. */
+ik_status ik_machine_create(ik_machine **out_machine, ik_allocator allocator);
+void ik_machine_destroy(ik_machine *machine);
+ik_status ik_machine_load(ik_machine *machine, const uint8_t *image, size_t image_size);
+ik_status ik_machine_cold_reset(ik_machine *machine);
+/* Host input bits are active-high pressed flags. Six FVE controller inputs are
+ * represented; F8 port 1 reads the corresponding active-low pin level when
+ * the guest executes IN/INS. */
+ik_status ik_machine_set_input(ik_machine *machine, uint8_t pressed_mask);
+ik_status ik_machine_run(ik_machine *machine, uint64_t guest_cycle_budget,
+                         ik_run_result *out_result);
+ik_status ik_machine_snapshot(const ik_machine *machine, ik_snapshot *out_snapshot);
+/* Copy the most recently completed frame to caller storage. Video is RGB24,
+ * 128x64, pitch 384 bytes, with diagnostic palette black/blue/red/white for
+ * guest colors 0/1/2/3. Audio is signed 16-bit mono at 48 kHz. Its sample count
+ * follows the rational 60000/1001 frame schedule (800 or 801 samples). Output
+ * calls do not consume a frame; data remains available until the next frame,
+ * reset, or image load. An undersized buffer is rejected without partial copy. */
+ik_status ik_machine_video(const ik_machine *machine, uint8_t *pixels,
+                           size_t capacity, ik_video_info *out_info);
+ik_status ik_machine_audio(const ik_machine *machine, int16_t *samples,
+                           size_t capacity, ik_audio_info *out_info);
+ik_status ik_machine_vram_read(const ik_machine *machine, uint8_t x, uint8_t y,
+                               uint8_t *out_color);
+
+const char *ik_status_name(ik_status status);
+const char *ik_stop_reason_name(ik_stop_reason reason);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
