@@ -105,11 +105,12 @@ corresponds to the model's visible raster near `(8, 16)`, represented as two
 horizontal pixels and four raster lines per logical cell. The crop also agrees
 with the secondary [VESwiki resolution](https://channelf.se/veswiki/index.php?title=Resolution)
 and [video RAM notes](https://channelf.se/veswiki/index.php?title=VRAM). For each
-logical row, cells 125 and 126 select the background among black, light gray,
-light blue and light green. Nonzero pixel values select blue, red and green
-foreground. The FVE100 schematic identifies the color-data and foreground /
-background paths; these RGB values are a deterministic digital palette model,
-not calibrated analog output measurements.
+logical row, the high bits of cells 125 and 126 select the background among
+black, light blue, light gray and light green. A black-background line renders
+all three foreground codes white. The other line palettes render the same
+codes blue, red and green. The FVE100 schematic identifies the color-data and
+foreground/background paths. The palette values are deterministic digital
+approximations.
 
 The board's sound divider and selector paths motivate three deterministic
 square-wave periods of 1,820, 3,640 and 14,560 Phi periods. At the NTSC Phi

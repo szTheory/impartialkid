@@ -36,27 +36,27 @@ static const opcode_witness opcode_table[256] = {
     { 1, 1, 16, 0x00u }, /* 0f */
     { 1, 1, 16, 0x00u }, /* 10 */
     { 1, 1, 16, 0x00u }, /* 11 */
-    { 1, 1, 12, 0x1eu }, /* 12 */
-    { 1, 1, 12, 0x1eu }, /* 13 */
-    { 1, 1, 12, 0x1eu }, /* 14 */
-    { 1, 1, 12, 0x1eu }, /* 15 */
+    { 1, 1, 12, 0x0fu }, /* 12 */
+    { 1, 1, 12, 0x0fu }, /* 13 */
+    { 1, 1, 12, 0x0fu }, /* 14 */
+    { 1, 1, 12, 0x0fu }, /* 15 */
     { 1, 1, 10, 0x00u }, /* 16 */
     { 1, 1, 10, 0x00u }, /* 17 */
-    { 1, 1, 12, 0x1eu }, /* 18 */
-    { 1, 1, 12, 0x1eu }, /* 19 */
-    { 1, 1, 12, 0x01u }, /* 1a */
-    { 1, 1, 12, 0x01u }, /* 1b */
+    { 1, 1, 12, 0x0fu }, /* 18 */
+    { 1, 1, 12, 0x0fu }, /* 19 */
+    { 1, 1, 12, 0x10u }, /* 1a */
+    { 1, 1, 12, 0x10u }, /* 1b */
     { 1, 1, 12, 0x00u }, /* 1c */
     { 1, 1, 12, 0x1fu }, /* 1d */
     { 1, 1, 12, 0x00u }, /* 1e */
-    { 1, 1, 12, 0x1eu }, /* 1f */
+    { 1, 1, 12, 0x0fu }, /* 1f */
     { 1, 2, 10, 0x00u }, /* 20 */
-    { 1, 2, 10, 0x1eu }, /* 21 */
-    { 1, 2, 10, 0x1eu }, /* 22 */
-    { 1, 2, 10, 0x1eu }, /* 23 */
-    { 1, 2, 10, 0x1eu }, /* 24 */
-    { 1, 2, 10, 0x1eu }, /* 25 */
-    { 1, 2, 16, 0x1eu }, /* 26 */
+    { 1, 2, 10, 0x0fu }, /* 21 */
+    { 1, 2, 10, 0x0fu }, /* 22 */
+    { 1, 2, 10, 0x0fu }, /* 23 */
+    { 1, 2, 10, 0x0fu }, /* 24 */
+    { 1, 2, 10, 0x0fu }, /* 25 */
+    { 1, 2, 16, 0x0fu }, /* 26 */
     { 1, 2, 16, 0x00u }, /* 27 */
     { 1, 3, 26, 0x00u }, /* 28 */
     { 1, 3, 22, 0x00u }, /* 29 */
@@ -66,21 +66,21 @@ static const opcode_witness opcode_table[256] = {
     { 0, 1, 12, 0x00u }, /* 2d */
     { 0, 1, 12, 0x00u }, /* 2e */
     { 0, 1, 12, 0x00u }, /* 2f */
-    { 1, 1, 18, 0x1eu }, /* 30 */
-    { 1, 1, 18, 0x1eu }, /* 31 */
-    { 1, 1, 18, 0x1eu }, /* 32 */
-    { 1, 1, 18, 0x1eu }, /* 33 */
-    { 1, 1, 18, 0x1eu }, /* 34 */
-    { 1, 1, 18, 0x1eu }, /* 35 */
-    { 1, 1, 18, 0x1eu }, /* 36 */
-    { 1, 1, 18, 0x1eu }, /* 37 */
-    { 1, 1, 18, 0x1eu }, /* 38 */
-    { 1, 1, 18, 0x1eu }, /* 39 */
-    { 1, 1, 18, 0x1eu }, /* 3a */
-    { 1, 1, 18, 0x1eu }, /* 3b */
-    { 1, 1, 18, 0x1eu }, /* 3c */
-    { 1, 1, 18, 0x1eu }, /* 3d */
-    { 1, 1, 18, 0x1eu }, /* 3e */
+    { 1, 1, 18, 0x0fu }, /* 30 */
+    { 1, 1, 18, 0x0fu }, /* 31 */
+    { 1, 1, 18, 0x0fu }, /* 32 */
+    { 1, 1, 18, 0x0fu }, /* 33 */
+    { 1, 1, 18, 0x0fu }, /* 34 */
+    { 1, 1, 18, 0x0fu }, /* 35 */
+    { 1, 1, 18, 0x0fu }, /* 36 */
+    { 1, 1, 18, 0x0fu }, /* 37 */
+    { 1, 1, 18, 0x0fu }, /* 38 */
+    { 1, 1, 18, 0x0fu }, /* 39 */
+    { 1, 1, 18, 0x0fu }, /* 3a */
+    { 1, 1, 18, 0x0fu }, /* 3b */
+    { 1, 1, 18, 0x0fu }, /* 3c */
+    { 1, 1, 18, 0x0fu }, /* 3d */
+    { 1, 1, 18, 0x0fu }, /* 3e */
     { 0, 1, 12, 0x00u }, /* 3f */
     { 1, 1, 12, 0x00u }, /* 40 */
     { 1, 1, 12, 0x00u }, /* 41 */
@@ -154,12 +154,12 @@ static const opcode_witness opcode_table[256] = {
     { 1, 2, 14, 0x00u }, /* 85 */
     { 1, 2, 14, 0x00u }, /* 86 */
     { 1, 2, 14, 0x00u }, /* 87 */
-    { 1, 2, 10, 0x1eu }, /* 88 */
-    { 1, 2, 10, 0x1eu }, /* 89 */
-    { 1, 2, 10, 0x1eu }, /* 8a */
-    { 1, 2, 10, 0x1eu }, /* 8b */
-    { 1, 2, 10, 0x1eu }, /* 8c */
-    { 1, 2, 10, 0x1eu }, /* 8d */
+    { 1, 2, 10, 0x0fu }, /* 88 */
+    { 1, 2, 10, 0x0fu }, /* 89 */
+    { 1, 2, 10, 0x0fu }, /* 8a */
+    { 1, 2, 10, 0x0fu }, /* 8b */
+    { 1, 2, 10, 0x0fu }, /* 8c */
+    { 1, 2, 10, 0x0fu }, /* 8d */
     { 1, 2, 10, 0x00u }, /* 8e */
     { 1, 2, 10, 0x00u }, /* 8f */
     { 1, 2, 14, 0x00u }, /* 90 */
@@ -178,22 +178,22 @@ static const opcode_witness opcode_table[256] = {
     { 1, 2, 12, 0x00u }, /* 9d */
     { 1, 2, 12, 0x00u }, /* 9e */
     { 1, 2, 12, 0x00u }, /* 9f */
-    { 1, 1, 8, 0x1eu }, /* a0 */
-    { 1, 1, 8, 0x1eu }, /* a1 */
-    { 1, 1, 16, 0x1eu }, /* a2 */
-    { 1, 1, 16, 0x1eu }, /* a3 */
-    { 1, 1, 16, 0x1eu }, /* a4 */
-    { 1, 1, 16, 0x1eu }, /* a5 */
-    { 1, 1, 16, 0x1eu }, /* a6 */
-    { 1, 1, 16, 0x1eu }, /* a7 */
-    { 1, 1, 16, 0x1eu }, /* a8 */
-    { 1, 1, 16, 0x1eu }, /* a9 */
-    { 1, 1, 16, 0x1eu }, /* aa */
-    { 1, 1, 16, 0x1eu }, /* ab */
-    { 1, 1, 16, 0x1eu }, /* ac */
-    { 1, 1, 16, 0x1eu }, /* ad */
-    { 1, 1, 16, 0x1eu }, /* ae */
-    { 1, 1, 16, 0x1eu }, /* af */
+    { 1, 1, 8, 0x0fu }, /* a0 */
+    { 1, 1, 8, 0x0fu }, /* a1 */
+    { 1, 1, 16, 0x0fu }, /* a2 */
+    { 1, 1, 16, 0x0fu }, /* a3 */
+    { 1, 1, 16, 0x0fu }, /* a4 */
+    { 1, 1, 16, 0x0fu }, /* a5 */
+    { 1, 1, 16, 0x0fu }, /* a6 */
+    { 1, 1, 16, 0x0fu }, /* a7 */
+    { 1, 1, 16, 0x0fu }, /* a8 */
+    { 1, 1, 16, 0x0fu }, /* a9 */
+    { 1, 1, 16, 0x0fu }, /* aa */
+    { 1, 1, 16, 0x0fu }, /* ab */
+    { 1, 1, 16, 0x0fu }, /* ac */
+    { 1, 1, 16, 0x0fu }, /* ad */
+    { 1, 1, 16, 0x0fu }, /* ae */
+    { 1, 1, 16, 0x0fu }, /* af */
     { 1, 1, 8, 0x00u }, /* b0 */
     { 1, 1, 8, 0x00u }, /* b1 */
     { 1, 1, 16, 0x00u }, /* b2 */
@@ -210,69 +210,69 @@ static const opcode_witness opcode_table[256] = {
     { 1, 1, 16, 0x00u }, /* bd */
     { 1, 1, 16, 0x00u }, /* be */
     { 1, 1, 16, 0x00u }, /* bf */
-    { 1, 1, 12, 0x1eu }, /* c0 */
-    { 1, 1, 12, 0x1eu }, /* c1 */
-    { 1, 1, 12, 0x1eu }, /* c2 */
-    { 1, 1, 12, 0x1eu }, /* c3 */
-    { 1, 1, 12, 0x1eu }, /* c4 */
-    { 1, 1, 12, 0x1eu }, /* c5 */
-    { 1, 1, 12, 0x1eu }, /* c6 */
-    { 1, 1, 12, 0x1eu }, /* c7 */
-    { 1, 1, 12, 0x1eu }, /* c8 */
-    { 1, 1, 12, 0x1eu }, /* c9 */
-    { 1, 1, 12, 0x1eu }, /* ca */
-    { 1, 1, 12, 0x1eu }, /* cb */
-    { 1, 1, 12, 0x1eu }, /* cc */
-    { 1, 1, 12, 0x1eu }, /* cd */
-    { 1, 1, 12, 0x1eu }, /* ce */
+    { 1, 1, 12, 0x0fu }, /* c0 */
+    { 1, 1, 12, 0x0fu }, /* c1 */
+    { 1, 1, 12, 0x0fu }, /* c2 */
+    { 1, 1, 12, 0x0fu }, /* c3 */
+    { 1, 1, 12, 0x0fu }, /* c4 */
+    { 1, 1, 12, 0x0fu }, /* c5 */
+    { 1, 1, 12, 0x0fu }, /* c6 */
+    { 1, 1, 12, 0x0fu }, /* c7 */
+    { 1, 1, 12, 0x0fu }, /* c8 */
+    { 1, 1, 12, 0x0fu }, /* c9 */
+    { 1, 1, 12, 0x0fu }, /* ca */
+    { 1, 1, 12, 0x0fu }, /* cb */
+    { 1, 1, 12, 0x0fu }, /* cc */
+    { 1, 1, 12, 0x0fu }, /* cd */
+    { 1, 1, 12, 0x0fu }, /* ce */
     { 0, 1, 12, 0x00u }, /* cf */
-    { 1, 1, 8, 0x1eu }, /* d0 */
-    { 1, 1, 8, 0x1eu }, /* d1 */
-    { 1, 1, 8, 0x1eu }, /* d2 */
-    { 1, 1, 8, 0x1eu }, /* d3 */
-    { 1, 1, 8, 0x1eu }, /* d4 */
-    { 1, 1, 8, 0x1eu }, /* d5 */
-    { 1, 1, 8, 0x1eu }, /* d6 */
-    { 1, 1, 8, 0x1eu }, /* d7 */
-    { 1, 1, 8, 0x1eu }, /* d8 */
-    { 1, 1, 8, 0x1eu }, /* d9 */
-    { 1, 1, 8, 0x1eu }, /* da */
-    { 1, 1, 8, 0x1eu }, /* db */
-    { 1, 1, 8, 0x1eu }, /* dc */
-    { 1, 1, 8, 0x1eu }, /* dd */
-    { 1, 1, 8, 0x1eu }, /* de */
+    { 1, 1, 8, 0x0fu }, /* d0 */
+    { 1, 1, 8, 0x0fu }, /* d1 */
+    { 1, 1, 8, 0x0fu }, /* d2 */
+    { 1, 1, 8, 0x0fu }, /* d3 */
+    { 1, 1, 8, 0x0fu }, /* d4 */
+    { 1, 1, 8, 0x0fu }, /* d5 */
+    { 1, 1, 8, 0x0fu }, /* d6 */
+    { 1, 1, 8, 0x0fu }, /* d7 */
+    { 1, 1, 8, 0x0fu }, /* d8 */
+    { 1, 1, 8, 0x0fu }, /* d9 */
+    { 1, 1, 8, 0x0fu }, /* da */
+    { 1, 1, 8, 0x0fu }, /* db */
+    { 1, 1, 8, 0x0fu }, /* dc */
+    { 1, 1, 8, 0x0fu }, /* dd */
+    { 1, 1, 8, 0x0fu }, /* de */
     { 0, 1, 12, 0x00u }, /* df */
-    { 1, 1, 12, 0x1eu }, /* e0 */
-    { 1, 1, 12, 0x1eu }, /* e1 */
-    { 1, 1, 12, 0x1eu }, /* e2 */
-    { 1, 1, 12, 0x1eu }, /* e3 */
-    { 1, 1, 12, 0x1eu }, /* e4 */
-    { 1, 1, 12, 0x1eu }, /* e5 */
-    { 1, 1, 12, 0x1eu }, /* e6 */
-    { 1, 1, 12, 0x1eu }, /* e7 */
-    { 1, 1, 12, 0x1eu }, /* e8 */
-    { 1, 1, 12, 0x1eu }, /* e9 */
-    { 1, 1, 12, 0x1eu }, /* ea */
-    { 1, 1, 12, 0x1eu }, /* eb */
-    { 1, 1, 12, 0x1eu }, /* ec */
-    { 1, 1, 12, 0x1eu }, /* ed */
-    { 1, 1, 12, 0x1eu }, /* ee */
+    { 1, 1, 12, 0x0fu }, /* e0 */
+    { 1, 1, 12, 0x0fu }, /* e1 */
+    { 1, 1, 12, 0x0fu }, /* e2 */
+    { 1, 1, 12, 0x0fu }, /* e3 */
+    { 1, 1, 12, 0x0fu }, /* e4 */
+    { 1, 1, 12, 0x0fu }, /* e5 */
+    { 1, 1, 12, 0x0fu }, /* e6 */
+    { 1, 1, 12, 0x0fu }, /* e7 */
+    { 1, 1, 12, 0x0fu }, /* e8 */
+    { 1, 1, 12, 0x0fu }, /* e9 */
+    { 1, 1, 12, 0x0fu }, /* ea */
+    { 1, 1, 12, 0x0fu }, /* eb */
+    { 1, 1, 12, 0x0fu }, /* ec */
+    { 1, 1, 12, 0x0fu }, /* ed */
+    { 1, 1, 12, 0x0fu }, /* ee */
     { 0, 1, 12, 0x00u }, /* ef */
-    { 1, 1, 12, 0x1eu }, /* f0 */
-    { 1, 1, 12, 0x1eu }, /* f1 */
-    { 1, 1, 12, 0x1eu }, /* f2 */
-    { 1, 1, 12, 0x1eu }, /* f3 */
-    { 1, 1, 12, 0x1eu }, /* f4 */
-    { 1, 1, 12, 0x1eu }, /* f5 */
-    { 1, 1, 12, 0x1eu }, /* f6 */
-    { 1, 1, 12, 0x1eu }, /* f7 */
-    { 1, 1, 12, 0x1eu }, /* f8 */
-    { 1, 1, 12, 0x1eu }, /* f9 */
-    { 1, 1, 12, 0x1eu }, /* fa */
-    { 1, 1, 12, 0x1eu }, /* fb */
-    { 1, 1, 12, 0x1eu }, /* fc */
-    { 1, 1, 12, 0x1eu }, /* fd */
-    { 1, 1, 12, 0x1eu }, /* fe */
+    { 1, 1, 12, 0x0fu }, /* f0 */
+    { 1, 1, 12, 0x0fu }, /* f1 */
+    { 1, 1, 12, 0x0fu }, /* f2 */
+    { 1, 1, 12, 0x0fu }, /* f3 */
+    { 1, 1, 12, 0x0fu }, /* f4 */
+    { 1, 1, 12, 0x0fu }, /* f5 */
+    { 1, 1, 12, 0x0fu }, /* f6 */
+    { 1, 1, 12, 0x0fu }, /* f7 */
+    { 1, 1, 12, 0x0fu }, /* f8 */
+    { 1, 1, 12, 0x0fu }, /* f9 */
+    { 1, 1, 12, 0x0fu }, /* fa */
+    { 1, 1, 12, 0x0fu }, /* fb */
+    { 1, 1, 12, 0x0fu }, /* fc */
+    { 1, 1, 12, 0x0fu }, /* fd */
+    { 1, 1, 12, 0x0fu }, /* fe */
     { 0, 1, 12, 0x00u }, /* ff */
 };
 
@@ -568,10 +568,10 @@ static int test_flags_decimal_and_interrupt_control(void)
                               0u, &machine) ||
         !run_exact(machine, 20u, &result) ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
-        snapshot.accumulator != 0x80u || snapshot.w != 0x02u ||
+        snapshot.accumulator != 0x80u || snapshot.w != 0x08u ||
         !run_exact(machine, 20u, &result) ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
-        snapshot.accumulator != 0u || snapshot.w != 0x1eu) {
+        snapshot.accumulator != 0u || snapshot.w != 0x0fu) {
         if (machine != NULL) ik_machine_destroy(machine);
         return fail("F3850 arithmetic overflow/carry/zero/sign flags disagreed", 0x24u);
     }
@@ -581,7 +581,7 @@ static int test_flags_decimal_and_interrupt_control(void)
                               0x60u, &machine) ||
         !run_exact(machine, 54u, &result) ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
-        snapshot.accumulator != 0x17u || (snapshot.w & 0x08u) == 0u ||
+        snapshot.accumulator != 0x17u || (snapshot.w & 0x02u) == 0u ||
         snapshot.dc0 != 0x0011u) {
         if (machine != NULL) ik_machine_destroy(machine);
         return fail("AI H'66' followed by AMD did not produce decimal 17 with carry", 0x89u);
@@ -591,12 +591,12 @@ static int test_flags_decimal_and_interrupt_control(void)
     if (!make_program_machine(interrupt_program, sizeof(interrupt_program), 0x03ffu,
                               0u, &machine) ||
         !run_exact(machine, 12u, &result) || result.pc0 != 1u ||
-        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || (snapshot.w & 1u) == 0u ||
+        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || (snapshot.w & 0x10u) == 0u ||
         !run_exact(machine, 12u, &result) || result.pc0 != 2u ||
         !run_exact(machine, 12u, &result) ||
-        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || (snapshot.w & 1u) != 0u ||
+        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || (snapshot.w & 0x10u) != 0u ||
         !run_exact(machine, 12u, &result) || result.pc0 != 4u ||
-        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || (snapshot.w & 1u) == 0u ||
+        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || (snapshot.w & 0x10u) == 0u ||
         ik_machine_cold_reset(machine) != IK_STATUS_OK ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || snapshot.w != 0u ||
         snapshot.pc0 != 0u || snapshot.pc1 != 0u) {
@@ -645,8 +645,8 @@ static int make_video_program(guest_program *program, uint8_t background_mode)
 {
     size_t loop_address;
     memset(program, 0, sizeof(*program));
-    if (((background_mode & 1u) != 0u && !emit_pixel(program, 125u, 4u, 3u)) ||
-        ((background_mode & 2u) != 0u && !emit_pixel(program, 126u, 4u, 3u)) ||
+    if (!emit_pixel(program, 125u, 4u, (background_mode & 1u) ? 2u : 1u) ||
+        !emit_pixel(program, 126u, 4u, (background_mode & 2u) ? 2u : 1u) ||
         !emit_pixel(program, 4u, 4u, 0u) ||
         !emit_pixel(program, 5u, 4u, 1u) ||
         !emit_pixel(program, 6u, 4u, 2u) ||
@@ -672,11 +672,52 @@ static int run_frame(ik_machine *machine, ik_run_result *result,
     return 1;
 }
 
+static int test_indirect_cart_boot_draws(void)
+{
+    static const uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE] = {
+        0x20u, 0x08u, 0x06u,       /* QU = 08 */
+        0x20u, 0x02u, 0x07u,       /* QL = 02 */
+        0x2au, 0x00u, 0x41u,       /* DC is unrelated to the cart target */
+        0x20u, 0xffu, 0x8eu,       /* Signed ADC moves DC back to 0040 */
+        0x20u, 0x01u, 0x59u, 0x1du, /* W bit zero is sign */
+        0x02u, 0x04u, 0x03u, 0x05u, /* Copy Q to K through the accumulator */
+        0x0du                      /* LR P0,Q */
+    };
+    static const uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE] = {0};
+    static const uint8_t cart[] = {
+        0x2bu, 0x2bu,
+        0x81u, 0x04u,             /* When sign is set, reach the drawing code. */
+        0x29u, 0x08u, 0x04u,       /* Otherwise remain on a blank frame. */
+        0x20u, 0x7bu, 0xb4u, 0x20u, 0x3bu, 0xb5u,
+        0x20u, 0x7fu, 0xb1u, 0x20u, 0x20u, 0xb0u,
+        0x29u, 0x08u, 0x13u
+    };
+    const ik_channel_f_media media = {
+        {psu1, sizeof(psu1)}, {psu2, sizeof(psu2)}, {cart, sizeof(cart)}
+    };
+    ik_machine *machine = NULL;
+    ik_run_result result;
+    ik_snapshot snapshot;
+    uint8_t color;
+    int ok = ik_machine_create(&machine, (ik_allocator){0}) == IK_STATUS_OK &&
+        ik_machine_load_channel_f(machine, &media) == IK_STATUS_OK &&
+        ik_machine_cold_reset(machine) == IK_STATUS_OK &&
+        run_exact(machine, UINT64_C(100000), &result) && result.frame_completed &&
+        result.has_cartridge_fetch && result.first_cartridge_fetch == 0x0802u &&
+        ik_machine_snapshot(machine, &snapshot) == IK_STATUS_OK &&
+        snapshot.scratchpad[12] == 8u && snapshot.scratchpad[13] == 2u &&
+        snapshot.dc0 == 0x0040u && snapshot.pc1 == 0u &&
+        ik_machine_vram_read(machine, 4u, 4u, &color) == IK_STATUS_OK && color == 2u;
+    ik_machine_destroy(machine);
+    return ok || fail("firmware indirect cart entry did not draw its first-frame pixel", 0x0du);
+}
+
 static int test_video_palette_crop_and_write_strobe(void)
 {
+    static const uint8_t white[3] = {255u, 255u, 255u};
     static const uint8_t backgrounds[4][3] = {
-        {0u, 0u, 0u}, {192u, 192u, 192u},
-        {96u, 192u, 255u}, {128u, 255u, 128u}
+        {0u, 0u, 0u}, {96u, 192u, 255u},
+        {192u, 192u, 192u}, {128u, 255u, 128u}
     };
     static const uint8_t foreground[3][3] = {
         {0u, 0u, 255u}, {255u, 0u, 0u}, {0u, 255u, 0u}
@@ -707,10 +748,10 @@ static int test_video_palette_crop_and_write_strobe(void)
             video_info.height != IK_CHANNEL_F_VIDEO_HEIGHT ||
             video_info.pitch != IK_CHANNEL_F_VIDEO_WIDTH * 3u ||
             memcmp(video + bg_pixel, backgrounds[mode], 3u) != 0 ||
-            memcmp(video + pixel1, foreground[0], 3u) != 0 ||
-            memcmp(video + pixel2, foreground[1], 3u) != 0 ||
-            memcmp(video + pixel3, foreground[2], 3u) != 0 ||
-            memcmp(video + edge, foreground[1], 3u) != 0) {
+            memcmp(video + pixel1, mode == 0u ? white : foreground[0], 3u) != 0 ||
+            memcmp(video + pixel2, mode == 0u ? white : foreground[1], 3u) != 0 ||
+            memcmp(video + pixel3, mode == 0u ? white : foreground[2], 3u) != 0 ||
+            memcmp(video + edge, white, 3u) != 0) {
             ik_machine_destroy(machine);
             return fail("two-cell line palette, foreground RGB, or crop edge disagreed", mode);
         }
@@ -1067,7 +1108,7 @@ static int test_original_reset_replay(void)
                    &first_audio_info) ||
         first_video_info.width != IK_CHANNEL_F_VIDEO_WIDTH ||
         first_video_info.height != IK_CHANNEL_F_VIDEO_HEIGHT ||
-        first_video[0] != 0u || first_video[1] != 0u || first_video[2] != 255u) {
+        first_video[0] != 255u || first_video[1] != 255u || first_video[2] != 255u) {
         if (machine != NULL) ik_machine_destroy(machine);
         return fail("generated palette/tone replay guest did not produce its first frame", 0u);
     }
@@ -1097,6 +1138,9 @@ static int test_original_reset_replay(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--cart-startup") == 0) {
+        return test_indirect_cart_boot_draws() ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && strcmp(argv[1], "--devices") == 0) {
         if (!test_video_palette_crop_and_write_strobe() ||
             !test_original_input_ports() ||
@@ -1108,7 +1152,8 @@ int main(int argc, char **argv)
         puts("ok 4 - cold reset from dirty state reproduces the same original A/V frame");
         return EXIT_SUCCESS;
     }
-    if (argc != 1 || !run_opcode_witnesses() || !test_budget_atomicity() ||
+    if (argc != 1 || !test_indirect_cart_boot_draws() ||
+        !run_opcode_witnesses() || !test_budget_atomicity() ||
         !test_branches_and_call_stack() || !test_isar_and_data_counters() ||
         !test_flags_decimal_and_interrupt_control()) return EXIT_FAILURE;
     puts("ok 1 - all documented and reserved F3850 encodings match independent opcode witnesses");

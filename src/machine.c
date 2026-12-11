@@ -137,6 +137,11 @@ static int romc_fetch(ik_execution *execution, uint8_t *out_byte)
     return 1;
 }
 
+static int16_t signed_byte(uint8_t byte)
+{
+    return (int16_t)(byte < 0x80u ? (int)byte : (int)byte - 256);
+}
+
 /* ROMC 01 reads the displacement from the current PCO address and adds its
  * signed value to that same address. Unlike ROMC 03, it does not increment
  * PCO before applying the displacement. */
@@ -162,11 +167,7 @@ static int romc_branch_add(ik_execution *execution)
         execution->result->has_cartridge_fetch = 1;
     }
     execution->result->last_fetch = address;
-    {
-        int32_t signed_displacement = displacement < 0x80u ?
-            (int32_t)displacement : (int32_t)displacement - 256;
-        machine->pc0 = (uint16_t)((int32_t)address + signed_displacement);
-    }
+    machine->pc0 = (uint16_t)((int32_t)address + signed_byte(displacement));
     return 1;
 }
 
@@ -267,28 +268,30 @@ static void render_frame(ik_machine *machine)
         {0u, 0u, 0u}, {0u, 0u, 255u}, {255u, 0u, 0u}, {255u, 255u, 255u}
     };
     static const uint8_t channel_f_background[4][3] = {
-        {0u, 0u, 0u}, {192u, 192u, 192u},
-        {96u, 192u, 255u}, {128u, 255u, 128u}
+        {0u, 0u, 0u}, {96u, 192u, 255u},
+        {192u, 192u, 192u}, {128u, 255u, 128u}
     };
     static const uint8_t channel_f_foreground[4][3] = {
         {0u, 0u, 0u}, {0u, 0u, 255u}, {255u, 0u, 0u}, {0u, 255u, 0u}
     };
+    static const uint8_t white[3] = {255u, 255u, 255u};
     size_t i;
 
     if (machine->original_profile) {
         uint32_t y;
         for (y = 0u; y < IK_CHANNEL_F_VIDEO_HEIGHT; ++y) {
             size_t row = (size_t)(y + IK_CHANNEL_F_VIDEO_Y) * IK_VIDEO_WIDTH;
-            uint8_t background_mode = (uint8_t)((machine->vram[row + 125u] & 0x01u) |
-                ((machine->vram[row + 126u] & 0x01u) << 1u));
+            /* The high bit of each control cell selects the line palette.
+             * When both are clear, all foreground codes select white. */
+            uint8_t background_mode = (uint8_t)((machine->vram[row + 125u] >> 1u) |
+                (machine->vram[row + 126u] & 0x02u));
             uint32_t x;
             for (x = 0u; x < IK_CHANNEL_F_VIDEO_WIDTH; ++x) {
-                uint8_t color = machine->vram[(size_t)(y + IK_CHANNEL_F_VIDEO_Y) *
-                    IK_VIDEO_WIDTH + x + IK_CHANNEL_F_VIDEO_X];
+                uint8_t color = machine->vram[row + x + IK_CHANNEL_F_VIDEO_X];
                 size_t pixel = ((size_t)y * IK_CHANNEL_F_VIDEO_WIDTH + x) *
                                IK_VIDEO_BYTES_PER_PIXEL;
                 const uint8_t *rgb = color == 0u ? channel_f_background[background_mode] :
-                                                   channel_f_foreground[color];
+                    (background_mode == 0u ? white : channel_f_foreground[color]);
                 machine->video[pixel] = rgb[0];
                 machine->video[pixel + 1u] = rgb[1];
                 machine->video[pixel + 2u] = rgb[2];
@@ -405,11 +408,11 @@ static void finish_instruction(ik_machine *machine, uint32_t cycles);
 static void complete_frame_audio(ik_machine *machine);
 
 enum {
-    F8_W_ICB = 0x01u,
-    F8_W_OVERFLOW = 0x02u,
+    F8_W_SIGN = 0x01u,
+    F8_W_CARRY = 0x02u,
     F8_W_ZERO = 0x04u,
-    F8_W_CARRY = 0x08u,
-    F8_W_SIGN = 0x10u,
+    F8_W_OVERFLOW = 0x08u,
+    F8_W_ICB = 0x10u,
     F8_W_ALU = F8_W_OVERFLOW | F8_W_ZERO | F8_W_CARRY | F8_W_SIGN
 };
 
@@ -525,20 +528,11 @@ static uint32_t f8_instruction_cycles(const ik_machine *machine, uint8_t opcode)
     if (opcode == 0x2cu) return 8u;
     if (opcode >= 0x30u && opcode <= 0x3eu) return 18u;
     if (opcode >= 0x80u && opcode <= 0x87u) {
-        uint8_t tests = (uint8_t)(opcode & 0x07u);
-        uint8_t selected = (uint8_t)(((tests & 0x01u) != 0u ? F8_W_SIGN : 0u) |
-                                     ((tests & 0x02u) != 0u ? F8_W_CARRY : 0u) |
-                                     ((tests & 0x04u) != 0u ? F8_W_ZERO : 0u));
-        return (machine->w & selected) != 0u ? 14u : 12u;
+        return (machine->w & opcode & 0x07u) != 0u ? 14u : 12u;
     }
     if (opcode == 0x8fu) return (machine->isar & 0x07u) == 7u ? 8u : 10u;
     if (opcode >= 0x90u && opcode <= 0x9fu) {
-        uint8_t tests = (uint8_t)(opcode & 0x0fu);
-        uint8_t selected = (uint8_t)(((tests & 0x01u) != 0u ? F8_W_SIGN : 0u) |
-                                     ((tests & 0x02u) != 0u ? F8_W_CARRY : 0u) |
-                                     ((tests & 0x04u) != 0u ? F8_W_ZERO : 0u) |
-                                     ((tests & 0x08u) != 0u ? F8_W_OVERFLOW : 0u));
-        return (machine->w & selected) == 0u ? 14u : 12u;
+        return (machine->w & opcode & F8_W_ALU) == 0u ? 14u : 12u;
     }
     if (opcode == 0xa0u || opcode == 0xa1u || opcode == 0xb0u || opcode == 0xb1u) {
         return 8u;
@@ -564,21 +558,10 @@ static int f8_execute_instruction(ik_execution *execution, uint8_t opcode,
     uint16_t word;
     int operand_ok;
 
-    if (opcode <= 0x07u) {
-        switch (opcode) {
-        case 0x00u: machine->accumulator = (uint8_t)(machine->pc1 >> 8u); break;
-        case 0x01u: machine->accumulator = (uint8_t)machine->pc1; break;
-        case 0x02u: machine->accumulator = (uint8_t)(machine->dc0 >> 8u); break;
-        case 0x03u: machine->accumulator = (uint8_t)machine->dc0; break;
-        case 0x04u: machine->pc1 = (uint16_t)((machine->pc1 & 0x00ffu) |
-                                               ((uint16_t)machine->accumulator << 8u)); break;
-        case 0x05u: machine->pc1 = (uint16_t)((machine->pc1 & 0xff00u) |
-                                               machine->accumulator); break;
-        case 0x06u: machine->dc0 = (uint16_t)((machine->dc0 & 0x00ffu) |
-                                               ((uint16_t)machine->accumulator << 8u)); break;
-        case 0x07u: machine->dc0 = (uint16_t)((machine->dc0 & 0xff00u) |
-                                               machine->accumulator); break;
-        }
+    if (opcode <= 0x03u) {
+        machine->accumulator = machine->scratchpad[12u + opcode];
+    } else if (opcode <= 0x07u) {
+        machine->scratchpad[12u + (opcode & 0x03u)] = machine->accumulator;
     } else if (opcode == 0x08u) {
         machine->scratchpad[12] = (uint8_t)(machine->pc1 >> 8u);
         machine->scratchpad[13] = (uint8_t)machine->pc1;
@@ -595,7 +578,8 @@ static int f8_execute_instruction(ik_execution *execution, uint8_t opcode,
         machine->pc1 = machine->pc0;
         machine->pc0 = target;
     } else if (opcode == 0x0du) {
-        machine->pc0 = machine->dc0;
+        machine->pc0 = (uint16_t)(((uint16_t)machine->scratchpad[14] << 8u) |
+                                  machine->scratchpad[15]);
     } else if (opcode == 0x0eu) {
         machine->scratchpad[14] = (uint8_t)(machine->dc0 >> 8u);
         machine->scratchpad[15] = (uint8_t)machine->dc0;
@@ -693,11 +677,7 @@ static int f8_execute_instruction(ik_execution *execution, uint8_t opcode,
     } else if (opcode >= 0x70u && opcode <= 0x7fu) {
         machine->accumulator = (uint8_t)(opcode & 0x0fu);
     } else if (opcode >= 0x80u && opcode <= 0x87u) {
-        uint8_t tests = (uint8_t)(opcode & 0x07u);
-        uint8_t selected = (uint8_t)(((tests & 1u) != 0u ? F8_W_SIGN : 0u) |
-                                     ((tests & 2u) != 0u ? F8_W_CARRY : 0u) |
-                                     ((tests & 4u) != 0u ? F8_W_ZERO : 0u));
-        if ((machine->w & selected) != 0u) {
+        if ((machine->w & opcode & 0x07u) != 0u) {
             if (!romc_branch_add(execution)) return 0;
         } else if (!romc_fetch(execution, &operand)) {
             return 0;
@@ -715,7 +695,7 @@ static int f8_execute_instruction(ik_execution *execution, uint8_t opcode,
         else (void)f8_add(machine, operand, (uint8_t)~machine->accumulator, 1u);
         if (opcode >= 0x8au && opcode <= 0x8cu) f8_logic_flags(machine, machine->accumulator);
     } else if (opcode == 0x8eu) {
-        machine->dc0 = (uint16_t)(machine->dc0 + machine->accumulator);
+        machine->dc0 = (uint16_t)((int32_t)machine->dc0 + signed_byte(machine->accumulator));
     } else if (opcode == 0x8fu) {
         if ((machine->isar & 0x07u) != 7u) {
             if (!romc_branch_add(execution)) return 0;
@@ -723,12 +703,7 @@ static int f8_execute_instruction(ik_execution *execution, uint8_t opcode,
             return 0;
         }
     } else if (opcode >= 0x90u && opcode <= 0x9fu) {
-        uint8_t tests = (uint8_t)(opcode & 0x0fu);
-        uint8_t selected = (uint8_t)(((tests & 1u) != 0u ? F8_W_SIGN : 0u) |
-                                     ((tests & 2u) != 0u ? F8_W_CARRY : 0u) |
-                                     ((tests & 4u) != 0u ? F8_W_ZERO : 0u) |
-                                     ((tests & 8u) != 0u ? F8_W_OVERFLOW : 0u));
-        if ((machine->w & selected) == 0u) {
+        if ((machine->w & opcode & F8_W_ALU) == 0u) {
             if (!romc_branch_add(execution)) return 0;
         } else if (!romc_fetch(execution, &operand)) {
             return 0;

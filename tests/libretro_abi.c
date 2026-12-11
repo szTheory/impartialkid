@@ -564,7 +564,7 @@ static int run_channel_f_no_content(const char *production_path,
     frontend.expected_height = NO_CONTENT_HEIGHT;
     api.run();
     if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
-        frontend.audio_frames != 792u || frontend.pixels[0] != UINT32_C(0x0000ff00) ||
+        frontend.audio_frames != 792u || frontend.pixels[0] != UINT32_C(0x00ffffff) ||
         frontend.pixels[1] != 0u) {
         (void)fail("generated PSU 1 to PSU 2 guest did not emit the literal first frame");
         goto cleanup;
@@ -686,7 +686,7 @@ static int run_channel_f_no_content(const char *production_path,
         api.run();
         if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
             frontend.audio_frames != 792u || frontend.pixels[0] != 0u ||
-            frontend.pixels[1] != UINT32_C(0x0000ff00)) {
+            frontend.pixels[1] != UINT32_C(0x00ffffff)) {
             (void)fail("generated cart was not fetched at 0x0800 for its distinct first frame");
             goto cleanup;
         }
