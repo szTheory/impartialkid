@@ -1,11 +1,64 @@
 # Impartialkid
 
 Impartialkid is an early-stage portable C emulator project for the Fairchild
-Channel F. The first deliverable is a reproducible NTSC boot diagnostic
-using project-authored fixtures. The first playable release targets RetroArch
-and ES-DE on Steam Deck through libretro. Native libfuturo integration is
-planned alongside the diagnostic.
+Channel F. Its first public slice is a deterministic, project-authored NTSC
+diagnostic that runs through the native machine, libretro ABI, and a scoped
+libfuturo profile.
 
-The repository currently contains contributor instructions and the public
-history check. See the [maintainer workflow](docs/maintainer-workflow.md)
-for the source, fixture and release boundaries.
+## Public check
+
+Run the complete contributor gate from a clean public checkout:
+
+    ./tools/check.sh
+
+The command configures and builds native C, fetches the pinned public
+libfuturo and Nesturbator sources, checks the exact required CTest set, and
+runs the native, SDK, libretro ABI, staged-artifact, and machine-rule negative
+control checks. CTest bounds each test run. Git fetches fail after 60 seconds
+below 1 KiB/s. The gate also checks public-path hygiene and records the actual
+source, toolchain, runtime, and staged artifact digests.
+
+## Native diagnostic
+
+The full check creates its build in a disposable directory. To keep a local
+build and run the generated fixture directly:
+
+    cmake -S . -B build -DBUILD_TESTING=ON -DIMPARTIALKID_ENABLE_LIBFUTURO=ON
+    cmake --build build
+    ./build/impartialkid-diagnostic --write-fixture build/channel-f.ikd
+    ./build/impartialkid-diagnostic --run build/channel-f.ikd --cycles 100000
+
+The fixture is original synthetic F8 code with a generated firmware window and
+cartridge window. It exercises a bounded reset-to-frame path, one logical
+joypad input, a 128x64 RGB diagnostic picture, and deterministic 48 kHz signed
+16-bit audio. It is not a firmware dump or commercial game image.
+
+The staged_diagnostic check installs an explicit local component containing
+only the runner, generated fixture, libretro module, project license, and
+vendored libretro ABI header as its notice. It checks the exact inventory and
+digests, then runs both the staged CLI and the dynamic ABI harness against the
+staged module and fixture. It leaves no release or submission artifact.
+
+## Public dependency provenance
+
+The libretro ABI uses the public libretro-common header pinned to
+ae22debd425c33fe355ac2e51d9a140d7e8b3fa6
+(SHA-256 469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da).
+Its MIT license notice is preserved with the staged diagnostic.
+
+The libfuturo diagnostic is built from
+szTheory/libfuturo@ee59aae281ff2d21a157c5aa2377197994fec559 and its pinned
+Nesturbator source dependency
+2338608ab184f040620a30d17756f5e06a42d4e3. The checked profile supports the
+combined synthetic diagnostic input only; it does not establish loading
+separate real firmware and cartridge content. See
+[the libfuturo diagnostic notes](docs/libfuturo-diagnostic.md) for the
+profile contract, source and relocated package evidence, limits, and
+reproduction commands.
+
+The public GitHub workflow runs the same check from a clean Linux checkout.
+Its execution evidence belongs to that CI run; no CI result is implied by a
+local pass.
+
+See the [maintainer workflow](docs/maintainer-workflow.md) for source,
+fixture, and release boundaries.
