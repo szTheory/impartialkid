@@ -20,3 +20,6 @@ Impartialkid is a portable-C emulator project for the Fairchild Channel F.
 - Maintainers with planning access should read `.planning/bootstrap/START-HERE.md`
   before OpenGSD kickoff and keep `.planning` in its own ignored Git checkout.
   Public contributors and CI can work from the public tree alone.
+- At a milestone boundary, maintainers with planning access follow the
+  rolling-roadmap refresh in `.planning/bootstrap/START-HERE.md`.
+  Build, test and qualify release candidates at useful delivery points.
