@@ -29,10 +29,6 @@ add_executable(impartialkid-diagnostic diagnostics/runner.c)
 target_link_libraries(impartialkid-diagnostic PRIVATE impartialkid_machine)
 ik_enable_warnings(impartialkid-diagnostic)
 
-add_executable(diagnostic_devices tests/diagnostic_devices.c)
-target_link_libraries(diagnostic_devices PRIVATE impartialkid_machine)
-ik_enable_warnings(diagnostic_devices)
-
 add_library(impartialkid_libretro SHARED src/host/libretro/core.c)
 target_include_directories(impartialkid_libretro PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro")
@@ -42,38 +38,9 @@ set_target_properties(impartialkid_libretro PROPERTIES
     OUTPUT_NAME "impartialkid_libretro")
 ik_enable_warnings(impartialkid_libretro)
 
-add_executable(libretro_abi tests/libretro_abi.c)
-target_include_directories(libretro_abi PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro")
-target_link_libraries(libretro_abi PRIVATE ${CMAKE_DL_LIBS})
-ik_enable_warnings(libretro_abi)
-
 if(IMPARTIALKID_ENABLE_LIBFUTURO)
     include(cmake/libfuturo.cmake)
 endif()
-
-set(IK_MUTANT_DIR "${CMAKE_CURRENT_BINARY_DIR}/negative-control")
-set(IK_MUTANT_SOURCE "${IK_MUTANT_DIR}/machine.c")
-file(MAKE_DIRECTORY "${IK_MUTANT_DIR}")
-execute_process(
-    COMMAND "${CMAKE_COMMAND}"
-        "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/src/machine.c"
-        "-DMUTANT_SOURCE=${IK_MUTANT_SOURCE}"
-        -DTRANSFORM_ONLY=ON
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/negative_control.cmake"
-    RESULT_VARIABLE IK_MUTANT_GENERATE_STATUS
-    OUTPUT_VARIABLE IK_MUTANT_GENERATE_OUTPUT
-    ERROR_VARIABLE IK_MUTANT_GENERATE_ERROR
-)
-if(NOT IK_MUTANT_GENERATE_STATUS EQUAL 0)
-    message(FATAL_ERROR
-        "Could not create the isolated ISAR mutant: ${IK_MUTANT_GENERATE_OUTPUT}${IK_MUTANT_GENERATE_ERROR}")
-endif()
-add_executable(diagnostic_devices_mutant EXCLUDE_FROM_ALL
-    tests/diagnostic_devices.c "${IK_MUTANT_SOURCE}")
-target_include_directories(diagnostic_devices_mutant PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/include")
-ik_enable_warnings(diagnostic_devices_mutant)
 
 set(IK_FIXTURE "${CMAKE_CURRENT_BINARY_DIR}/channel-f.ikd")
 add_custom_command(
@@ -102,6 +69,39 @@ install(FILES LICENSE third_party/libretro/libretro.h
     COMPONENT "${IK_DIAGNOSTIC_COMPONENT}")
 
 if(BUILD_TESTING)
+    add_executable(diagnostic_devices tests/diagnostic_devices.c)
+    target_link_libraries(diagnostic_devices PRIVATE impartialkid_machine)
+    ik_enable_warnings(diagnostic_devices)
+
+    add_executable(libretro_abi tests/libretro_abi.c)
+    target_include_directories(libretro_abi PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro")
+    target_link_libraries(libretro_abi PRIVATE ${CMAKE_DL_LIBS})
+    ik_enable_warnings(libretro_abi)
+
+    set(IK_MUTANT_DIR "${CMAKE_CURRENT_BINARY_DIR}/negative-control")
+    set(IK_MUTANT_SOURCE "${IK_MUTANT_DIR}/machine.c")
+    file(MAKE_DIRECTORY "${IK_MUTANT_DIR}")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/src/machine.c"
+            "-DMUTANT_SOURCE=${IK_MUTANT_SOURCE}"
+            -DTRANSFORM_ONLY=ON
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/negative_control.cmake"
+        RESULT_VARIABLE IK_MUTANT_GENERATE_STATUS
+        OUTPUT_VARIABLE IK_MUTANT_GENERATE_OUTPUT
+        ERROR_VARIABLE IK_MUTANT_GENERATE_ERROR
+    )
+    if(NOT IK_MUTANT_GENERATE_STATUS EQUAL 0)
+        message(FATAL_ERROR
+            "Could not create the isolated ISAR mutant: ${IK_MUTANT_GENERATE_OUTPUT}${IK_MUTANT_GENERATE_ERROR}")
+    endif()
+    add_executable(diagnostic_devices_mutant EXCLUDE_FROM_ALL
+        tests/diagnostic_devices.c "${IK_MUTANT_SOURCE}")
+    target_include_directories(diagnostic_devices_mutant PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    ik_enable_warnings(diagnostic_devices_mutant)
+
     add_test(
         NAME f8_reset_cart
         COMMAND "${CMAKE_COMMAND}"
@@ -170,6 +170,9 @@ if(BUILD_TESTING)
             "-DRUNNER_NAME=$<TARGET_FILE_NAME:impartialkid-diagnostic>"
             "-DBUILT_MODULE_PATH=$<TARGET_FILE:impartialkid_libretro>"
             "-DMODULE_NAME=$<TARGET_FILE_NAME:impartialkid_libretro>"
+            "-DINSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}"
+            "-DINSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
+            "-DINSTALL_DATADIR=${CMAKE_INSTALL_DATADIR}"
             "-DHARNESS=$<TARGET_FILE:libretro_abi>"
             "-DBUILT_FIXTURE_PATH=${IK_FIXTURE}"
             "-DEVIDENCE_FILE=${CMAKE_CURRENT_BINARY_DIR}/tests/staged-diagnostic-evidence.txt"

@@ -57,6 +57,9 @@ typedef struct ik_run_result {
     ik_status status;
     ik_stop_reason stop_reason;
     uint64_t guest_cycles;
+    /* With no fetch, the first/last addresses and last opcode are absent. */
+    int has_fetch;
+    int has_cartridge_fetch;
     uint16_t first_fetch;
     uint16_t first_cartridge_fetch;
     uint16_t last_fetch;

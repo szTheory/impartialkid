@@ -230,6 +230,45 @@ static int check_invalid_port_read(const uint8_t image[IK_IMAGE_SIZE])
     return 1;
 }
 
+static int check_program_rom_is_read_only(const uint8_t image[IK_IMAGE_SIZE])
+{
+    static const uint8_t program[] = {
+        0x2au, 0x09u, 0x00u, /* DCI 0900 */
+        0x20u, 0xa5u,        /* LI A5 */
+        0x17u,               /* ST */
+        0x16u,               /* LM from the next address */
+        0x2au, 0x09u, 0x00u, /* DCI 0900 */
+        0x16u,               /* LM from the original address */
+    };
+    uint8_t rom[IK_IMAGE_SIZE];
+    ik_machine *machine = NULL;
+    ik_run_result result;
+    ik_snapshot snapshot;
+    int ok;
+
+    memcpy(rom, image, sizeof(rom));
+    memcpy(rom + IK_IMAGE_HEADER_SIZE + IK_FIRMWARE_WINDOW_SIZE,
+           program, sizeof(program));
+    rom[IK_IMAGE_HEADER_SIZE + 0x0900u] = 0x5au;
+    rom[IK_IMAGE_HEADER_SIZE + 0x0901u] = 0x6bu;
+    ok = make_loaded_machine(&machine, rom) == IK_STATUS_OK &&
+         ik_machine_run(machine, 80u, &result) == IK_STATUS_OK &&
+         result.stop_reason == IK_STOP_BUDGET && result.guest_cycles == 80u &&
+         ik_machine_snapshot(machine, &snapshot) == IK_STATUS_OK &&
+         snapshot.accumulator == 0x6bu && snapshot.dc0 == 0x0902u &&
+         ik_machine_run(machine, 34u, &result) == IK_STATUS_OK &&
+         result.stop_reason == IK_STOP_BUDGET && result.guest_cycles == 34u &&
+         ik_machine_snapshot(machine, &snapshot) == IK_STATUS_OK &&
+         snapshot.accumulator == 0x5au && snapshot.dc0 == 0x0901u &&
+         ik_machine_cold_reset(machine) == IK_STATUS_OK &&
+         ik_machine_run(machine, 114u, &result) == IK_STATUS_OK &&
+         result.guest_cycles == 114u &&
+         ik_machine_snapshot(machine, &snapshot) == IK_STATUS_OK &&
+         snapshot.accumulator == 0x5au;
+    ik_machine_destroy(machine);
+    return ok;
+}
+
 static int check_unloaded_machine_rejects_run(void)
 {
     ik_machine *machine = NULL;
@@ -292,7 +331,7 @@ static int run_device_mode(const uint8_t image[IK_IMAGE_SIZE])
     int all_ok = 1;
 
     puts("TAP version 13");
-    puts("1..8");
+    puts("1..9");
 
     status = ik_machine_run(NULL, 1u, &result);
     if (status != IK_STATUS_INVALID_ARGUMENT || !check_invalid_port_read(image) ||
@@ -355,7 +394,8 @@ static int run_device_mode(const uint8_t image[IK_IMAGE_SIZE])
 
     status = ik_machine_run(machine, 0u, &result);
     if (status != IK_STATUS_OK || result.stop_reason != IK_STOP_BUDGET ||
-        result.guest_cycles != 0u || result.pc0 != 0u) {
+        result.guest_cycles != 0u || result.pc0 != 0u ||
+        result.has_fetch || result.has_cartridge_fetch) {
         ok = 0;
         fprintf(stderr, "ASSERT_FAIL: zero budget advanced guest state\n");
     } else {
@@ -521,6 +561,11 @@ static int run_device_mode(const uint8_t image[IK_IMAGE_SIZE])
     }
     puts(ok ? "ok 8 - undersized frame buffers are refused without partial output" :
             "not ok 8 - undersized frame buffers are refused without partial output");
+    all_ok = all_ok && ok;
+
+    ok = check_program_rom_is_read_only(image);
+    puts(ok ? "ok 9 - ROM stores advance the data counter and preserve the image" :
+            "not ok 9 - ROM stores advance the data counter and preserve the image");
     all_ok = all_ok && ok;
 
     ik_machine_destroy(machine);

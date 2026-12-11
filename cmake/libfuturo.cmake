@@ -19,6 +19,15 @@ if(NOT EXISTS "${_ik_sdk_base}/.git")
     if(NOT _ik_git_result EQUAL 0)
         message(FATAL_ERROR "Could not initialize the pinned libfuturo source: ${_ik_git_error}")
     endif()
+endif()
+
+execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" rev-parse --verify HEAD
+    RESULT_VARIABLE _ik_head_result OUTPUT_VARIABLE _ik_sdk_revision
+    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" remote get-url origin
+    RESULT_VARIABLE _ik_git_result OUTPUT_VARIABLE _ik_sdk_origin
+    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE _ik_git_error)
+if(NOT _ik_head_result EQUAL 0 AND NOT _ik_git_result EQUAL 0)
     execute_process(
         COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" remote add origin "${IK_LIBFUTURO_REPOSITORY}"
         RESULT_VARIABLE _ik_git_result
@@ -27,6 +36,22 @@ if(NOT EXISTS "${_ik_sdk_base}/.git")
     if(NOT _ik_git_result EQUAL 0)
         message(FATAL_ERROR "Could not set the pinned libfuturo origin: ${_ik_git_error}")
     endif()
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" remote get-url origin
+        RESULT_VARIABLE _ik_git_result OUTPUT_VARIABLE _ik_sdk_origin
+        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE _ik_git_error)
+endif()
+if(NOT _ik_git_result EQUAL 0 OR NOT _ik_sdk_origin STREQUAL IK_LIBFUTURO_REPOSITORY)
+    message(FATAL_ERROR "Pinned libfuturo origin mismatch: '${_ik_sdk_origin}' ${_ik_git_error}")
+endif()
+execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" status --porcelain=v1 --untracked-files=all
+    RESULT_VARIABLE _ik_git_result OUTPUT_VARIABLE _ik_sdk_status
+    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE _ik_git_error)
+if(NOT _ik_git_result EQUAL 0 OR NOT _ik_sdk_status STREQUAL "")
+    message(FATAL_ERROR "Pinned libfuturo base is not clean: ${_ik_sdk_status} ${_ik_git_error}")
+endif()
+
+# An interrupted initial fetch may have left a clean unborn repository.
+if(NOT _ik_head_result EQUAL 0)
     execute_process(
         COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" fetch --depth 1 origin "${IK_LIBFUTURO_REVISION}"
         RESULT_VARIABLE _ik_git_result
@@ -44,25 +69,12 @@ if(NOT EXISTS "${_ik_sdk_base}/.git")
     if(NOT _ik_git_result EQUAL 0)
         message(FATAL_ERROR "Could not check out pinned libfuturo: ${_ik_git_error}")
     endif()
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" rev-parse --verify HEAD
+        RESULT_VARIABLE _ik_head_result OUTPUT_VARIABLE _ik_sdk_revision
+        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE _ik_git_error)
 endif()
-
-execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" remote get-url origin
-    RESULT_VARIABLE _ik_git_result OUTPUT_VARIABLE _ik_sdk_origin
-    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE _ik_git_error)
-if(NOT _ik_git_result EQUAL 0 OR NOT _ik_sdk_origin STREQUAL IK_LIBFUTURO_REPOSITORY)
-    message(FATAL_ERROR "Pinned libfuturo origin mismatch: '${_ik_sdk_origin}' ${_ik_git_error}")
-endif()
-execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" rev-parse HEAD
-    RESULT_VARIABLE _ik_git_result OUTPUT_VARIABLE _ik_sdk_revision
-    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE _ik_git_error)
-if(NOT _ik_git_result EQUAL 0 OR NOT _ik_sdk_revision STREQUAL IK_LIBFUTURO_REVISION)
+if(NOT _ik_head_result EQUAL 0 OR NOT _ik_sdk_revision STREQUAL IK_LIBFUTURO_REVISION)
     message(FATAL_ERROR "Pinned libfuturo revision mismatch: '${_ik_sdk_revision}' ${_ik_git_error}")
-endif()
-execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_ik_sdk_base}" status --porcelain=v1 --untracked-files=all
-    RESULT_VARIABLE _ik_git_result OUTPUT_VARIABLE _ik_sdk_status
-    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_VARIABLE _ik_git_error)
-if(NOT _ik_git_result EQUAL 0 OR NOT _ik_sdk_status STREQUAL "")
-    message(FATAL_ERROR "Pinned libfuturo base is not clean: ${_ik_sdk_status} ${_ik_git_error}")
 endif()
 
 # Recreate the owned downstream copy on every configure. The verified base is

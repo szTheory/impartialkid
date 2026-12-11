@@ -179,10 +179,18 @@ static int run_image(const char *path, uint64_t budget)
     printf("status=%s\n", ik_status_name(result.status));
     printf("guest_cycles=%" PRIu64 "\n", result.guest_cycles);
     printf("stop=%s\n", ik_stop_reason_name(result.stop_reason));
-    printf("first_fetch=0x%04x\n", (unsigned)result.first_fetch);
-    printf("first_cart_fetch=0x%04x\n", (unsigned)result.first_cartridge_fetch);
-    printf("last_fetch=0x%04x\n", (unsigned)result.last_fetch);
-    printf("last_opcode=0x%02x\n", (unsigned)result.last_opcode);
+    if (result.has_fetch) {
+        printf("first_fetch=0x%04x\n", (unsigned)result.first_fetch);
+        printf("last_fetch=0x%04x\n", (unsigned)result.last_fetch);
+        printf("last_opcode=0x%02x\n", (unsigned)result.last_opcode);
+    } else {
+        puts("first_fetch=none\nlast_fetch=none\nlast_opcode=none");
+    }
+    if (result.has_cartridge_fetch) {
+        printf("first_cart_fetch=0x%04x\n", (unsigned)result.first_cartridge_fetch);
+    } else {
+        puts("first_cart_fetch=none");
+    }
     printf("pc0=0x%04x\n", (unsigned)result.pc0);
     printf("pc1=0x%04x\n", (unsigned)result.pc1);
     printf("dc0=0x%04x\n", (unsigned)result.dc0);

@@ -26,6 +26,12 @@ if(NOT DEFINED SOURCE_IDENTITY OR SOURCE_IDENTITY STREQUAL "")
     set(SOURCE_IDENTITY "source-identity-unavailable")
 endif()
 
+foreach(install_dir IN ITEMS "${INSTALL_BINDIR}" "${INSTALL_LIBDIR}" "${INSTALL_DATADIR}")
+    if(install_dir STREQUAL "" OR IS_ABSOLUTE "${install_dir}" OR install_dir MATCHES "(^|/)\\.\\.(/|$)")
+        message(FATAL_ERROR "Diagnostic staging needs a prefix-relative install directory: '${install_dir}'")
+    endif()
+endforeach()
+
 file(REMOVE_RECURSE "${PREFIX}")
 file(MAKE_DIRECTORY "${PREFIX}")
 execute_process(
@@ -38,17 +44,22 @@ if(NOT install_result EQUAL 0)
     message(FATAL_ERROR "Diagnostic component installation failed: ${install_output}${install_error}")
 endif()
 
-set(runner_path "${PREFIX}/bin/${RUNNER_NAME}")
-set(module_path "${PREFIX}/lib/${MODULE_NAME}")
-set(fixture_path "${PREFIX}/share/impartialkid/diagnostic/channel-f.ikd")
-set(project_license_path "${PREFIX}/share/licenses/impartialkid/LICENSE")
-set(libretro_notice_path "${PREFIX}/share/licenses/impartialkid/libretro.h")
+set(runner_relative "${INSTALL_BINDIR}/${RUNNER_NAME}")
+set(module_relative "${INSTALL_LIBDIR}/${MODULE_NAME}")
+set(fixture_relative "${INSTALL_DATADIR}/impartialkid/diagnostic/channel-f.ikd")
+set(project_license_relative "${INSTALL_DATADIR}/licenses/impartialkid/LICENSE")
+set(libretro_notice_relative "${INSTALL_DATADIR}/licenses/impartialkid/libretro.h")
+set(runner_path "${PREFIX}/${runner_relative}")
+set(module_path "${PREFIX}/${module_relative}")
+set(fixture_path "${PREFIX}/${fixture_relative}")
+set(project_license_path "${PREFIX}/${project_license_relative}")
+set(libretro_notice_path "${PREFIX}/${libretro_notice_relative}")
 set(expected_files
-    "bin/${RUNNER_NAME}"
-    "lib/${MODULE_NAME}"
-    "share/impartialkid/diagnostic/channel-f.ikd"
-    "share/licenses/impartialkid/LICENSE"
-    "share/licenses/impartialkid/libretro.h")
+    "${runner_relative}"
+    "${module_relative}"
+    "${fixture_relative}"
+    "${project_license_relative}"
+    "${libretro_notice_relative}")
 file(GLOB_RECURSE actual_files LIST_DIRECTORIES false
     RELATIVE "${PREFIX}" "${PREFIX}/*")
 list(SORT expected_files)
@@ -95,10 +106,10 @@ file(WRITE "${EVIDENCE_FILE}"
     "libfuturo_revision=${LIBFUTURO_REVISION}\n"
     "nesturbator_revision=${NESTURBATOR_REVISION}\n"
     "libretro_common_revision=${LIBRETRO_HEADER_REVISION}\n"
-    "sha256.bin/${RUNNER_NAME}=${runner_digest}\n"
-    "sha256.lib/${MODULE_NAME}=${module_digest}\n"
-    "sha256.share/impartialkid/diagnostic/channel-f.ikd=${fixture_digest}\n"
-    "sha256.share/licenses/impartialkid/LICENSE=${project_license_digest}\n"
-    "sha256.share/licenses/impartialkid/libretro.h=${libretro_notice_digest}\n"
+    "sha256.${runner_relative}=${runner_digest}\n"
+    "sha256.${module_relative}=${module_digest}\n"
+    "sha256.${fixture_relative}=${fixture_digest}\n"
+    "sha256.${project_license_relative}=${project_license_digest}\n"
+    "sha256.${libretro_notice_relative}=${libretro_notice_digest}\n"
     "cli=passed\nabi=passed\n")
 message(STATUS "Staged diagnostic installed exact allowlist; staged CLI and dynamic ABI checks passed")

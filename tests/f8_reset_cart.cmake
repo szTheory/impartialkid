@@ -31,6 +31,21 @@ foreach(expected
 endforeach()
 
 execute_process(
+    COMMAND "${RUNNER}" --run "${FIXTURE}" --cycles 0
+    RESULT_VARIABLE idle_status
+    OUTPUT_VARIABLE idle_output
+    ERROR_VARIABLE idle_error
+)
+if(NOT idle_status EQUAL 0)
+    message(FATAL_ERROR "Zero-budget run failed: ${idle_error}")
+endif()
+foreach(field first_fetch first_cart_fetch last_fetch last_opcode)
+    if(NOT idle_output MATCHES "${field}=none")
+        message(FATAL_ERROR "Zero-budget run reported a fetch: ${idle_output}")
+    endif()
+endforeach()
+
+execute_process(
     COMMAND "${RUNNER}" --run "${TEST_TMP}/does-not-exist.ikd" --cycles 56
     RESULT_VARIABLE missing_status
     OUTPUT_VARIABLE missing_output

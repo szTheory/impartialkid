@@ -45,8 +45,6 @@ struct ik_machine {
 typedef struct ik_execution {
     ik_machine *machine;
     ik_run_result *result;
-    int has_fetch;
-    int has_cartridge_fetch;
 } ik_execution;
 
 static void *default_allocate(void *context, size_t size)
@@ -95,14 +93,14 @@ static int romc_fetch(ik_execution *execution, uint8_t *out_byte)
         return 0;
     }
     machine->pc0 = (uint16_t)(machine->pc0 + 1u);
-    if (!execution->has_fetch) {
+    if (!execution->result->has_fetch) {
         execution->result->first_fetch = address;
-        execution->has_fetch = 1;
+        execution->result->has_fetch = 1;
     }
-    if (!execution->has_cartridge_fetch && address >= IK_FIRMWARE_WINDOW_SIZE &&
+    if (!execution->result->has_cartridge_fetch && address >= IK_FIRMWARE_WINDOW_SIZE &&
         address < IK_FIRMWARE_WINDOW_SIZE + IK_CARTRIDGE_WINDOW_SIZE) {
         execution->result->first_cartridge_fetch = address;
-        execution->has_cartridge_fetch = 1;
+        execution->result->has_cartridge_fetch = 1;
     }
     execution->result->last_fetch = address;
     return 1;
@@ -331,17 +329,11 @@ static int execute_instruction(ik_execution *execution, uint8_t opcode, int *fra
             return 0;
         }
     } else if (opcode == 0x17u) {
-        uint16_t address = machine->dc0;
-        size_t image_offset;
-        if (!image_read(machine, address, &operand)) {
+        if (machine->dc0 >= IK_FIRMWARE_WINDOW_SIZE + IK_CARTRIDGE_WINDOW_SIZE) {
             execution->result->stop_reason = IK_STOP_UNMAPPED_DATA;
             return 0;
         }
-        image_offset = address < IK_FIRMWARE_WINDOW_SIZE ?
-            IK_IMAGE_HEADER_SIZE + (size_t)address :
-            IK_IMAGE_HEADER_SIZE + IK_FIRMWARE_WINDOW_SIZE +
-            ((size_t)address - IK_FIRMWARE_WINDOW_SIZE);
-        machine->image[image_offset] = machine->accumulator;
+        /* The ROMC store advances the counter. ROM does not latch the data. */
         machine->dc0 = (uint16_t)(machine->dc0 + 1u);
     } else if ((opcode & 0xf0u) == 0xa0u) {
         uint8_t port = (uint8_t)(opcode & 0x0fu);
@@ -523,8 +515,6 @@ ik_status ik_machine_run(ik_machine *machine, uint64_t guest_cycle_budget,
     }
     execution.machine = machine;
     execution.result = &result;
-    execution.has_fetch = 0;
-    execution.has_cartridge_fetch = 0;
     while (consumed < guest_cycle_budget && !frame_done) {
         uint8_t opcode;
         uint8_t peek;
