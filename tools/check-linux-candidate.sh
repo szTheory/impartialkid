@@ -372,6 +372,9 @@ PY
     local refusal_dir="$temp_root/production-media-refusal"
     mkdir "$refusal_dir"
     "$harness" --production-media-refusal "$core" "$refusal_dir"
+    local root
+    root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+    python3 "$root/tests/trace_channel_f_boot.py" "$core"
     printf '%s\n' 'Downloaded Linux candidate archive, production core, ABI and media-refusal checks passed.'
 }
 

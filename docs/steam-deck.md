@@ -133,3 +133,11 @@ cartridges, private paths, inventory and raw logs under .local/ or outside
 the checkout. Public evidence should contain only the candidate identity,
 frontend version/install type, invocation type, controls and summarized
 observations.
+
+For boot diagnosis, `tools/trace-channel-f-boot.py --help` in the source
+checkout describes the bounded no-input probe. Use `--baseline-core` with
+an earlier Impartialkid core to compare both builds against the same firmware
+and cartridge. The JSON shows the first frame with different raw pixels and
+the first frame if one build stopped before the other. Inspect the first
+recognizable screen during live qualification. A row with multiple colors is
+useful for comparing startup output.

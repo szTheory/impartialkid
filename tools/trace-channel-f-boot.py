@@ -101,7 +101,7 @@ def save_frame(directory, number, info, pixels, prefix="frame"):
         output.write(pixels)
 
 
-def trace(core, images, frame_limit, capture_dir):
+def trace(core, images, frame_limit, capture_dir, capture_prefix="frame"):
     library = bind(core)
     buffers = [c.create_string_buffer(image) for image in images]
     media = Media(*(Span(c.addressof(buffer) if image else None, len(image))
@@ -118,7 +118,7 @@ def trace(core, images, frame_limit, capture_dir):
                   "frames": 0, "first_cart_fetch": None, "first_mixed_frame": None,
                   "frames_sampled": [], "stop": None}
         cycles = 0
-        previous_frame = None
+        frame_hashes = []
         for number in range(1, frame_limit + 1):
             run = Run()
             if library.ik_machine_run(machine, 100000, c.byref(run)) != 0:
@@ -140,17 +140,32 @@ def trace(core, images, frame_limit, capture_dir):
                     info.size > len(output)):
                 raise ValueError("unexpected native frame format")
             stats, pixels = summarize_frame(output, info)
+            frame_signature = (*stats["size"], stats["frame_sha256"])
             first_mixed = report["first_mixed_frame"] is None and stats["mixed_rows"] > 0
             if first_mixed:
                 report["first_mixed_frame"] = number
             if first_mixed or number in (1, 10, 30, 60, frame_limit):
                 report["frames_sampled"].append({"frame": number, "pc": f"{run.pc:04x}", **stats})
-            if capture_dir is not None and previous_frame != stats["frame_sha256"]:
-                save_frame(capture_dir, number, info, pixels)
-            previous_frame = stats["frame_sha256"]
-        return report
+            if capture_dir is not None and (not frame_hashes or frame_hashes[-1] != frame_signature):
+                save_frame(capture_dir, number, info, pixels, capture_prefix)
+            frame_hashes.append(frame_signature)
+        return report, frame_hashes
     finally:
         library.ik_machine_destroy(machine)
+
+
+def compare_frames(candidate, baseline):
+    first_pixel_difference = next(
+        (number for number, (new, old) in enumerate(zip(candidate, baseline), 1)
+         if new != old), None
+    )
+    first_missing_frame = None
+    if len(candidate) != len(baseline):
+        first_missing_frame = min(len(candidate), len(baseline)) + 1
+    return {
+        "first_video_difference": first_pixel_difference,
+        "first_frame_availability_difference": first_missing_frame,
+    }
 
 
 def reference_trace(core, psu1, psu2, cart, cart_bytes, frame_limit, capture_dir):
@@ -268,6 +283,8 @@ def main():
     parser.add_argument("--psu1", type=Path, required=True)
     parser.add_argument("--psu2", type=Path, required=True)
     parser.add_argument("--cart", type=Path)
+    parser.add_argument("--baseline-core", type=Path,
+                        help="optional previous Impartialkid core using the same media and frame limit")
     parser.add_argument("--reference-core", type=Path,
                         help="optional installed FreeChaF core for a no-input comparison")
     parser.add_argument("--frames", type=int, default=120, choices=range(1, 121),
@@ -289,7 +306,12 @@ def main():
             if not image or len(image) > limit or (limit == 1024 and len(image) != limit):
                 raise ValueError("media size is outside the native profile bounds")
             images.append(image)
-        report = trace(options.core, images, options.frames, options.capture_dir)
+        report, candidate_frames = trace(options.core, images, options.frames, options.capture_dir)
+        if options.baseline_core is not None:
+            baseline, baseline_frames = trace(options.baseline_core, images, options.frames,
+                                              options.capture_dir, "baseline")
+            report["baseline"] = baseline
+            report["comparison"] = compare_frames(candidate_frames, baseline_frames)
         if options.reference_core is not None:
             # A third-party core can print owner paths. Only emit our summary.
             with open(os.devnull, "wb") as quiet:

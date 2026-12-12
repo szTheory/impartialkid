@@ -2,7 +2,7 @@ name: Public history
 
 on:
   push:
-    branches: [main, gsd/phase-2-*]
+    branches: [main, gsd/phase-2-*, gsd/retail-boot]
     tags: ["*"]
   pull_request:
 
@@ -37,7 +37,8 @@ jobs:
       success() &&
       github.event_name == 'push' &&
       github.repository == 'szTheory/impartialkid' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/gsd/phase-2-'))
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/gsd/phase-2-') ||
+       github.ref == 'refs/heads/gsd/retail-boot')
     needs: [public-build, private-paths]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -203,7 +204,8 @@ jobs:
       success() &&
       github.event_name == 'push' &&
       github.repository == 'szTheory/impartialkid' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/gsd/phase-2-'))
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/gsd/phase-2-') ||
+       github.ref == 'refs/heads/gsd/retail-boot')
     needs: [public-build, private-paths, linux-candidate]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
