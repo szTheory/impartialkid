@@ -445,29 +445,16 @@ static void f8_logic_flags(ik_machine *machine, uint8_t result)
 
 static uint8_t f8_decimal_add(ik_machine *machine, uint8_t left, uint8_t right)
 {
-    unsigned wide = (unsigned)left + (unsigned)right;
-    unsigned carry6 = (((unsigned)left & 0x7fu) +
-                       ((unsigned)right & 0x7fu)) >> 7u;
-    uint8_t raw = (uint8_t)wide;
-    uint8_t result = raw;
-    uint8_t flags;
-    unsigned shift;
+    uint8_t raw = f8_add(machine, left, right, 0u);
+    unsigned high = (unsigned)raw >> 4u;
+    unsigned low = raw & 0x0fu;
 
-    /* AMD and ASD expect the documented AI H'66' pre-adjust. Their decimal
-     * correction subtracts six from each result digit that exceeded nine. */
-    for (shift = 0u; shift <= 4u; shift += 4u) {
-        uint8_t digit = (uint8_t)((result >> shift) & 0x0fu);
-        if (digit > 9u) {
-            result = (uint8_t)((result & (uint8_t)~(0x0fu << shift)) |
-                               ((uint8_t)(digit - 6u) << shift));
-        }
-    }
-    flags = f8_result_flags(raw, carry6, wide >> 8u);
-    flags = (uint8_t)((flags & (F8_W_OVERFLOW | F8_W_CARRY)) |
-                      (result == 0u ? F8_W_ZERO : 0u) |
-                      ((result & 0x80u) == 0u ? F8_W_SIGN : 0u));
-    machine->w = (uint8_t)((machine->w & (uint8_t)~F8_W_ALU) | flags);
-    return result;
+    /* Fairchild §6.4 uses each digit's carry to undo the programmed
+     * H'66' pre-adjust. Apply the corrections independently after the ALU
+     * has recorded the binary addition's flags. */
+    if ((machine->w & F8_W_CARRY) == 0u) high += 10u;
+    if ((left & 0x0fu) + (right & 0x0fu) < 16u) low += 10u;
+    return (uint8_t)(((high & 0x0fu) << 4u) | (low & 0x0fu));
 }
 
 static uint8_t f8_register_read(ik_machine *machine, uint8_t encoded)
@@ -501,14 +488,17 @@ static uint32_t f8_instruction_cycles(const ik_machine *machine, uint8_t opcode)
         return 0u;
     }
     if (opcode == 0x16u || opcode == 0x17u) return 10u;
+    /* Fairchild's instruction sequences use short (4 Phi) and long
+     * (6 Phi) ROMC cycles. The counts include one instruction fetch. */
     if (opcode <= 0x07u || opcode == 0x0au || opcode == 0x0bu ||
-        (opcode >= 0x12u && opcode <= 0x1fu) ||
+        (opcode >= 0x12u && opcode <= 0x15u) || opcode == 0x18u ||
+        opcode == 0x19u || opcode == 0x1eu || opcode == 0x1fu ||
         (opcode >= 0x40u && opcode <= 0x5eu) ||
         (opcode >= 0x60u && opcode <= 0x7fu) || opcode == 0x2bu ||
         (opcode >= 0xc0u && opcode <= 0xceu) ||
         (opcode >= 0xe0u && opcode <= 0xeeu) ||
         (opcode >= 0xf0u && opcode <= 0xfeu)) {
-        return 12u;
+        return 4u;
     }
     if (opcode == 0x08u || opcode == 0x09u || (opcode >= 0x0cu && opcode <= 0x11u)) {
         return 16u;
@@ -525,8 +515,8 @@ static uint32_t f8_instruction_cycles(const ik_machine *machine, uint8_t opcode)
     if (opcode == 0x28u) return 26u;
     if (opcode == 0x29u) return 22u;
     if (opcode == 0x2au) return 24u;
-    if (opcode == 0x2cu) return 8u;
-    if (opcode >= 0x30u && opcode <= 0x3eu) return 18u;
+    if ((opcode >= 0x1au && opcode <= 0x1du) || opcode == 0x2cu) return 8u;
+    if (opcode >= 0x30u && opcode <= 0x3eu) return 6u;
     if (opcode >= 0x80u && opcode <= 0x87u) {
         return (machine->w & opcode & 0x07u) != 0u ? 14u : 12u;
     }
@@ -651,8 +641,12 @@ static int f8_execute_instruction(ik_execution *execution, uint8_t opcode,
         word = fetch_word(execution, &operand_ok);
         if (!operand_ok) return 0;
         if (opcode == 0x28u) machine->pc1 = machine->pc0;
-        if (opcode == 0x28u || opcode == 0x29u) machine->pc0 = word;
-        else machine->dc0 = word;
+        if (opcode == 0x2au) {
+            machine->dc0 = word;
+        } else {
+            machine->accumulator = (uint8_t)(word >> 8u);
+            machine->pc0 = word;
+        }
     } else if (opcode == 0x2bu) {
         /* NOP */
     } else if (opcode == 0x2cu) {

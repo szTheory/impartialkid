@@ -14,42 +14,43 @@ typedef struct opcode_witness {
 } opcode_witness;
 
 /* Transcribed independently from the Fairchild F8 User's Guide, Tables 1-2
- * through 1-5 and Table 2-7. S = 4 Phi, L = 6 Phi. The cycle values are
+ * through 1-5 and Table 2-7, and Guide to Programming, Appendix D.
+ * S = 4 Phi, L = 6 Phi. The cycle values are
  * literal expected Phi counts, not production decoder metadata. Conditional
  * entries below are for W=0x1f and ISARL=0. */
 static const opcode_witness opcode_table[256] = {
-    { 1, 1, 12, 0x00u }, /* 00 */
-    { 1, 1, 12, 0x00u }, /* 01 */
-    { 1, 1, 12, 0x00u }, /* 02 */
-    { 1, 1, 12, 0x00u }, /* 03 */
-    { 1, 1, 12, 0x00u }, /* 04 */
-    { 1, 1, 12, 0x00u }, /* 05 */
-    { 1, 1, 12, 0x00u }, /* 06 */
-    { 1, 1, 12, 0x00u }, /* 07 */
+    { 1, 1, 4, 0x00u }, /* 00 */
+    { 1, 1, 4, 0x00u }, /* 01 */
+    { 1, 1, 4, 0x00u }, /* 02 */
+    { 1, 1, 4, 0x00u }, /* 03 */
+    { 1, 1, 4, 0x00u }, /* 04 */
+    { 1, 1, 4, 0x00u }, /* 05 */
+    { 1, 1, 4, 0x00u }, /* 06 */
+    { 1, 1, 4, 0x00u }, /* 07 */
     { 1, 1, 16, 0x00u }, /* 08 */
     { 1, 1, 16, 0x00u }, /* 09 */
-    { 1, 1, 12, 0x00u }, /* 0a */
-    { 1, 1, 12, 0x00u }, /* 0b */
+    { 1, 1, 4, 0x00u }, /* 0a */
+    { 1, 1, 4, 0x00u }, /* 0b */
     { 1, 1, 16, 0x00u }, /* 0c */
     { 1, 1, 16, 0x00u }, /* 0d */
     { 1, 1, 16, 0x00u }, /* 0e */
     { 1, 1, 16, 0x00u }, /* 0f */
     { 1, 1, 16, 0x00u }, /* 10 */
     { 1, 1, 16, 0x00u }, /* 11 */
-    { 1, 1, 12, 0x0fu }, /* 12 */
-    { 1, 1, 12, 0x0fu }, /* 13 */
-    { 1, 1, 12, 0x0fu }, /* 14 */
-    { 1, 1, 12, 0x0fu }, /* 15 */
+    { 1, 1, 4, 0x0fu }, /* 12 */
+    { 1, 1, 4, 0x0fu }, /* 13 */
+    { 1, 1, 4, 0x0fu }, /* 14 */
+    { 1, 1, 4, 0x0fu }, /* 15 */
     { 1, 1, 10, 0x00u }, /* 16 */
     { 1, 1, 10, 0x00u }, /* 17 */
-    { 1, 1, 12, 0x0fu }, /* 18 */
-    { 1, 1, 12, 0x0fu }, /* 19 */
-    { 1, 1, 12, 0x10u }, /* 1a */
-    { 1, 1, 12, 0x10u }, /* 1b */
-    { 1, 1, 12, 0x00u }, /* 1c */
-    { 1, 1, 12, 0x1fu }, /* 1d */
-    { 1, 1, 12, 0x00u }, /* 1e */
-    { 1, 1, 12, 0x0fu }, /* 1f */
+    { 1, 1, 4, 0x0fu }, /* 18 */
+    { 1, 1, 4, 0x0fu }, /* 19 */
+    { 1, 1, 8, 0x10u }, /* 1a */
+    { 1, 1, 8, 0x10u }, /* 1b */
+    { 1, 1, 8, 0x00u }, /* 1c */
+    { 1, 1, 8, 0x1fu }, /* 1d */
+    { 1, 1, 4, 0x00u }, /* 1e */
+    { 1, 1, 4, 0x0fu }, /* 1f */
     { 1, 2, 10, 0x00u }, /* 20 */
     { 1, 2, 10, 0x0fu }, /* 21 */
     { 1, 2, 10, 0x0fu }, /* 22 */
@@ -61,91 +62,91 @@ static const opcode_witness opcode_table[256] = {
     { 1, 3, 26, 0x00u }, /* 28 */
     { 1, 3, 22, 0x00u }, /* 29 */
     { 1, 3, 24, 0x00u }, /* 2a */
-    { 1, 1, 12, 0x00u }, /* 2b */
+    { 1, 1, 4, 0x00u }, /* 2b */
     { 1, 1, 8, 0x00u }, /* 2c */
-    { 0, 1, 12, 0x00u }, /* 2d */
-    { 0, 1, 12, 0x00u }, /* 2e */
-    { 0, 1, 12, 0x00u }, /* 2f */
-    { 1, 1, 18, 0x0fu }, /* 30 */
-    { 1, 1, 18, 0x0fu }, /* 31 */
-    { 1, 1, 18, 0x0fu }, /* 32 */
-    { 1, 1, 18, 0x0fu }, /* 33 */
-    { 1, 1, 18, 0x0fu }, /* 34 */
-    { 1, 1, 18, 0x0fu }, /* 35 */
-    { 1, 1, 18, 0x0fu }, /* 36 */
-    { 1, 1, 18, 0x0fu }, /* 37 */
-    { 1, 1, 18, 0x0fu }, /* 38 */
-    { 1, 1, 18, 0x0fu }, /* 39 */
-    { 1, 1, 18, 0x0fu }, /* 3a */
-    { 1, 1, 18, 0x0fu }, /* 3b */
-    { 1, 1, 18, 0x0fu }, /* 3c */
-    { 1, 1, 18, 0x0fu }, /* 3d */
-    { 1, 1, 18, 0x0fu }, /* 3e */
-    { 0, 1, 12, 0x00u }, /* 3f */
-    { 1, 1, 12, 0x00u }, /* 40 */
-    { 1, 1, 12, 0x00u }, /* 41 */
-    { 1, 1, 12, 0x00u }, /* 42 */
-    { 1, 1, 12, 0x00u }, /* 43 */
-    { 1, 1, 12, 0x00u }, /* 44 */
-    { 1, 1, 12, 0x00u }, /* 45 */
-    { 1, 1, 12, 0x00u }, /* 46 */
-    { 1, 1, 12, 0x00u }, /* 47 */
-    { 1, 1, 12, 0x00u }, /* 48 */
-    { 1, 1, 12, 0x00u }, /* 49 */
-    { 1, 1, 12, 0x00u }, /* 4a */
-    { 1, 1, 12, 0x00u }, /* 4b */
-    { 1, 1, 12, 0x00u }, /* 4c */
-    { 1, 1, 12, 0x00u }, /* 4d */
-    { 1, 1, 12, 0x00u }, /* 4e */
-    { 0, 1, 12, 0x00u }, /* 4f */
-    { 1, 1, 12, 0x00u }, /* 50 */
-    { 1, 1, 12, 0x00u }, /* 51 */
-    { 1, 1, 12, 0x00u }, /* 52 */
-    { 1, 1, 12, 0x00u }, /* 53 */
-    { 1, 1, 12, 0x00u }, /* 54 */
-    { 1, 1, 12, 0x00u }, /* 55 */
-    { 1, 1, 12, 0x00u }, /* 56 */
-    { 1, 1, 12, 0x00u }, /* 57 */
-    { 1, 1, 12, 0x00u }, /* 58 */
-    { 1, 1, 12, 0x00u }, /* 59 */
-    { 1, 1, 12, 0x00u }, /* 5a */
-    { 1, 1, 12, 0x00u }, /* 5b */
-    { 1, 1, 12, 0x00u }, /* 5c */
-    { 1, 1, 12, 0x00u }, /* 5d */
-    { 1, 1, 12, 0x00u }, /* 5e */
-    { 0, 1, 12, 0x00u }, /* 5f */
-    { 1, 1, 12, 0x00u }, /* 60 */
-    { 1, 1, 12, 0x00u }, /* 61 */
-    { 1, 1, 12, 0x00u }, /* 62 */
-    { 1, 1, 12, 0x00u }, /* 63 */
-    { 1, 1, 12, 0x00u }, /* 64 */
-    { 1, 1, 12, 0x00u }, /* 65 */
-    { 1, 1, 12, 0x00u }, /* 66 */
-    { 1, 1, 12, 0x00u }, /* 67 */
-    { 1, 1, 12, 0x00u }, /* 68 */
-    { 1, 1, 12, 0x00u }, /* 69 */
-    { 1, 1, 12, 0x00u }, /* 6a */
-    { 1, 1, 12, 0x00u }, /* 6b */
-    { 1, 1, 12, 0x00u }, /* 6c */
-    { 1, 1, 12, 0x00u }, /* 6d */
-    { 1, 1, 12, 0x00u }, /* 6e */
-    { 1, 1, 12, 0x00u }, /* 6f */
-    { 1, 1, 12, 0x00u }, /* 70 */
-    { 1, 1, 12, 0x00u }, /* 71 */
-    { 1, 1, 12, 0x00u }, /* 72 */
-    { 1, 1, 12, 0x00u }, /* 73 */
-    { 1, 1, 12, 0x00u }, /* 74 */
-    { 1, 1, 12, 0x00u }, /* 75 */
-    { 1, 1, 12, 0x00u }, /* 76 */
-    { 1, 1, 12, 0x00u }, /* 77 */
-    { 1, 1, 12, 0x00u }, /* 78 */
-    { 1, 1, 12, 0x00u }, /* 79 */
-    { 1, 1, 12, 0x00u }, /* 7a */
-    { 1, 1, 12, 0x00u }, /* 7b */
-    { 1, 1, 12, 0x00u }, /* 7c */
-    { 1, 1, 12, 0x00u }, /* 7d */
-    { 1, 1, 12, 0x00u }, /* 7e */
-    { 1, 1, 12, 0x00u }, /* 7f */
+    { 0, 1, 0, 0x00u }, /* 2d */
+    { 0, 1, 0, 0x00u }, /* 2e */
+    { 0, 1, 0, 0x00u }, /* 2f */
+    { 1, 1, 6, 0x0fu }, /* 30 */
+    { 1, 1, 6, 0x0fu }, /* 31 */
+    { 1, 1, 6, 0x0fu }, /* 32 */
+    { 1, 1, 6, 0x0fu }, /* 33 */
+    { 1, 1, 6, 0x0fu }, /* 34 */
+    { 1, 1, 6, 0x0fu }, /* 35 */
+    { 1, 1, 6, 0x0fu }, /* 36 */
+    { 1, 1, 6, 0x0fu }, /* 37 */
+    { 1, 1, 6, 0x0fu }, /* 38 */
+    { 1, 1, 6, 0x0fu }, /* 39 */
+    { 1, 1, 6, 0x0fu }, /* 3a */
+    { 1, 1, 6, 0x0fu }, /* 3b */
+    { 1, 1, 6, 0x0fu }, /* 3c */
+    { 1, 1, 6, 0x0fu }, /* 3d */
+    { 1, 1, 6, 0x0fu }, /* 3e */
+    { 0, 1, 0, 0x00u }, /* 3f */
+    { 1, 1, 4, 0x00u }, /* 40 */
+    { 1, 1, 4, 0x00u }, /* 41 */
+    { 1, 1, 4, 0x00u }, /* 42 */
+    { 1, 1, 4, 0x00u }, /* 43 */
+    { 1, 1, 4, 0x00u }, /* 44 */
+    { 1, 1, 4, 0x00u }, /* 45 */
+    { 1, 1, 4, 0x00u }, /* 46 */
+    { 1, 1, 4, 0x00u }, /* 47 */
+    { 1, 1, 4, 0x00u }, /* 48 */
+    { 1, 1, 4, 0x00u }, /* 49 */
+    { 1, 1, 4, 0x00u }, /* 4a */
+    { 1, 1, 4, 0x00u }, /* 4b */
+    { 1, 1, 4, 0x00u }, /* 4c */
+    { 1, 1, 4, 0x00u }, /* 4d */
+    { 1, 1, 4, 0x00u }, /* 4e */
+    { 0, 1, 0, 0x00u }, /* 4f */
+    { 1, 1, 4, 0x00u }, /* 50 */
+    { 1, 1, 4, 0x00u }, /* 51 */
+    { 1, 1, 4, 0x00u }, /* 52 */
+    { 1, 1, 4, 0x00u }, /* 53 */
+    { 1, 1, 4, 0x00u }, /* 54 */
+    { 1, 1, 4, 0x00u }, /* 55 */
+    { 1, 1, 4, 0x00u }, /* 56 */
+    { 1, 1, 4, 0x00u }, /* 57 */
+    { 1, 1, 4, 0x00u }, /* 58 */
+    { 1, 1, 4, 0x00u }, /* 59 */
+    { 1, 1, 4, 0x00u }, /* 5a */
+    { 1, 1, 4, 0x00u }, /* 5b */
+    { 1, 1, 4, 0x00u }, /* 5c */
+    { 1, 1, 4, 0x00u }, /* 5d */
+    { 1, 1, 4, 0x00u }, /* 5e */
+    { 0, 1, 0, 0x00u }, /* 5f */
+    { 1, 1, 4, 0x00u }, /* 60 */
+    { 1, 1, 4, 0x00u }, /* 61 */
+    { 1, 1, 4, 0x00u }, /* 62 */
+    { 1, 1, 4, 0x00u }, /* 63 */
+    { 1, 1, 4, 0x00u }, /* 64 */
+    { 1, 1, 4, 0x00u }, /* 65 */
+    { 1, 1, 4, 0x00u }, /* 66 */
+    { 1, 1, 4, 0x00u }, /* 67 */
+    { 1, 1, 4, 0x00u }, /* 68 */
+    { 1, 1, 4, 0x00u }, /* 69 */
+    { 1, 1, 4, 0x00u }, /* 6a */
+    { 1, 1, 4, 0x00u }, /* 6b */
+    { 1, 1, 4, 0x00u }, /* 6c */
+    { 1, 1, 4, 0x00u }, /* 6d */
+    { 1, 1, 4, 0x00u }, /* 6e */
+    { 1, 1, 4, 0x00u }, /* 6f */
+    { 1, 1, 4, 0x00u }, /* 70 */
+    { 1, 1, 4, 0x00u }, /* 71 */
+    { 1, 1, 4, 0x00u }, /* 72 */
+    { 1, 1, 4, 0x00u }, /* 73 */
+    { 1, 1, 4, 0x00u }, /* 74 */
+    { 1, 1, 4, 0x00u }, /* 75 */
+    { 1, 1, 4, 0x00u }, /* 76 */
+    { 1, 1, 4, 0x00u }, /* 77 */
+    { 1, 1, 4, 0x00u }, /* 78 */
+    { 1, 1, 4, 0x00u }, /* 79 */
+    { 1, 1, 4, 0x00u }, /* 7a */
+    { 1, 1, 4, 0x00u }, /* 7b */
+    { 1, 1, 4, 0x00u }, /* 7c */
+    { 1, 1, 4, 0x00u }, /* 7d */
+    { 1, 1, 4, 0x00u }, /* 7e */
+    { 1, 1, 4, 0x00u }, /* 7f */
     { 1, 2, 12, 0x00u }, /* 80 */
     { 1, 2, 14, 0x00u }, /* 81 */
     { 1, 2, 14, 0x00u }, /* 82 */
@@ -154,13 +155,13 @@ static const opcode_witness opcode_table[256] = {
     { 1, 2, 14, 0x00u }, /* 85 */
     { 1, 2, 14, 0x00u }, /* 86 */
     { 1, 2, 14, 0x00u }, /* 87 */
-    { 1, 2, 10, 0x0fu }, /* 88 */
-    { 1, 2, 10, 0x0fu }, /* 89 */
-    { 1, 2, 10, 0x0fu }, /* 8a */
-    { 1, 2, 10, 0x0fu }, /* 8b */
-    { 1, 2, 10, 0x0fu }, /* 8c */
-    { 1, 2, 10, 0x0fu }, /* 8d */
-    { 1, 2, 10, 0x00u }, /* 8e */
+    { 1, 1, 10, 0x0fu }, /* 88 */
+    { 1, 1, 10, 0x0fu }, /* 89 */
+    { 1, 1, 10, 0x0fu }, /* 8a */
+    { 1, 1, 10, 0x0fu }, /* 8b */
+    { 1, 1, 10, 0x0fu }, /* 8c */
+    { 1, 1, 10, 0x0fu }, /* 8d */
+    { 1, 1, 10, 0x00u }, /* 8e */
     { 1, 2, 10, 0x00u }, /* 8f */
     { 1, 2, 14, 0x00u }, /* 90 */
     { 1, 2, 12, 0x00u }, /* 91 */
@@ -210,22 +211,22 @@ static const opcode_witness opcode_table[256] = {
     { 1, 1, 16, 0x00u }, /* bd */
     { 1, 1, 16, 0x00u }, /* be */
     { 1, 1, 16, 0x00u }, /* bf */
-    { 1, 1, 12, 0x0fu }, /* c0 */
-    { 1, 1, 12, 0x0fu }, /* c1 */
-    { 1, 1, 12, 0x0fu }, /* c2 */
-    { 1, 1, 12, 0x0fu }, /* c3 */
-    { 1, 1, 12, 0x0fu }, /* c4 */
-    { 1, 1, 12, 0x0fu }, /* c5 */
-    { 1, 1, 12, 0x0fu }, /* c6 */
-    { 1, 1, 12, 0x0fu }, /* c7 */
-    { 1, 1, 12, 0x0fu }, /* c8 */
-    { 1, 1, 12, 0x0fu }, /* c9 */
-    { 1, 1, 12, 0x0fu }, /* ca */
-    { 1, 1, 12, 0x0fu }, /* cb */
-    { 1, 1, 12, 0x0fu }, /* cc */
-    { 1, 1, 12, 0x0fu }, /* cd */
-    { 1, 1, 12, 0x0fu }, /* ce */
-    { 0, 1, 12, 0x00u }, /* cf */
+    { 1, 1, 4, 0x0fu }, /* c0 */
+    { 1, 1, 4, 0x0fu }, /* c1 */
+    { 1, 1, 4, 0x0fu }, /* c2 */
+    { 1, 1, 4, 0x0fu }, /* c3 */
+    { 1, 1, 4, 0x0fu }, /* c4 */
+    { 1, 1, 4, 0x0fu }, /* c5 */
+    { 1, 1, 4, 0x0fu }, /* c6 */
+    { 1, 1, 4, 0x0fu }, /* c7 */
+    { 1, 1, 4, 0x0fu }, /* c8 */
+    { 1, 1, 4, 0x0fu }, /* c9 */
+    { 1, 1, 4, 0x0fu }, /* ca */
+    { 1, 1, 4, 0x0fu }, /* cb */
+    { 1, 1, 4, 0x0fu }, /* cc */
+    { 1, 1, 4, 0x0fu }, /* cd */
+    { 1, 1, 4, 0x0fu }, /* ce */
+    { 0, 1, 0, 0x00u }, /* cf */
     { 1, 1, 8, 0x0fu }, /* d0 */
     { 1, 1, 8, 0x0fu }, /* d1 */
     { 1, 1, 8, 0x0fu }, /* d2 */
@@ -241,39 +242,39 @@ static const opcode_witness opcode_table[256] = {
     { 1, 1, 8, 0x0fu }, /* dc */
     { 1, 1, 8, 0x0fu }, /* dd */
     { 1, 1, 8, 0x0fu }, /* de */
-    { 0, 1, 12, 0x00u }, /* df */
-    { 1, 1, 12, 0x0fu }, /* e0 */
-    { 1, 1, 12, 0x0fu }, /* e1 */
-    { 1, 1, 12, 0x0fu }, /* e2 */
-    { 1, 1, 12, 0x0fu }, /* e3 */
-    { 1, 1, 12, 0x0fu }, /* e4 */
-    { 1, 1, 12, 0x0fu }, /* e5 */
-    { 1, 1, 12, 0x0fu }, /* e6 */
-    { 1, 1, 12, 0x0fu }, /* e7 */
-    { 1, 1, 12, 0x0fu }, /* e8 */
-    { 1, 1, 12, 0x0fu }, /* e9 */
-    { 1, 1, 12, 0x0fu }, /* ea */
-    { 1, 1, 12, 0x0fu }, /* eb */
-    { 1, 1, 12, 0x0fu }, /* ec */
-    { 1, 1, 12, 0x0fu }, /* ed */
-    { 1, 1, 12, 0x0fu }, /* ee */
-    { 0, 1, 12, 0x00u }, /* ef */
-    { 1, 1, 12, 0x0fu }, /* f0 */
-    { 1, 1, 12, 0x0fu }, /* f1 */
-    { 1, 1, 12, 0x0fu }, /* f2 */
-    { 1, 1, 12, 0x0fu }, /* f3 */
-    { 1, 1, 12, 0x0fu }, /* f4 */
-    { 1, 1, 12, 0x0fu }, /* f5 */
-    { 1, 1, 12, 0x0fu }, /* f6 */
-    { 1, 1, 12, 0x0fu }, /* f7 */
-    { 1, 1, 12, 0x0fu }, /* f8 */
-    { 1, 1, 12, 0x0fu }, /* f9 */
-    { 1, 1, 12, 0x0fu }, /* fa */
-    { 1, 1, 12, 0x0fu }, /* fb */
-    { 1, 1, 12, 0x0fu }, /* fc */
-    { 1, 1, 12, 0x0fu }, /* fd */
-    { 1, 1, 12, 0x0fu }, /* fe */
-    { 0, 1, 12, 0x00u }, /* ff */
+    { 0, 1, 0, 0x00u }, /* df */
+    { 1, 1, 4, 0x0fu }, /* e0 */
+    { 1, 1, 4, 0x0fu }, /* e1 */
+    { 1, 1, 4, 0x0fu }, /* e2 */
+    { 1, 1, 4, 0x0fu }, /* e3 */
+    { 1, 1, 4, 0x0fu }, /* e4 */
+    { 1, 1, 4, 0x0fu }, /* e5 */
+    { 1, 1, 4, 0x0fu }, /* e6 */
+    { 1, 1, 4, 0x0fu }, /* e7 */
+    { 1, 1, 4, 0x0fu }, /* e8 */
+    { 1, 1, 4, 0x0fu }, /* e9 */
+    { 1, 1, 4, 0x0fu }, /* ea */
+    { 1, 1, 4, 0x0fu }, /* eb */
+    { 1, 1, 4, 0x0fu }, /* ec */
+    { 1, 1, 4, 0x0fu }, /* ed */
+    { 1, 1, 4, 0x0fu }, /* ee */
+    { 0, 1, 0, 0x00u }, /* ef */
+    { 1, 1, 4, 0x0fu }, /* f0 */
+    { 1, 1, 4, 0x0fu }, /* f1 */
+    { 1, 1, 4, 0x0fu }, /* f2 */
+    { 1, 1, 4, 0x0fu }, /* f3 */
+    { 1, 1, 4, 0x0fu }, /* f4 */
+    { 1, 1, 4, 0x0fu }, /* f5 */
+    { 1, 1, 4, 0x0fu }, /* f6 */
+    { 1, 1, 4, 0x0fu }, /* f7 */
+    { 1, 1, 4, 0x0fu }, /* f8 */
+    { 1, 1, 4, 0x0fu }, /* f9 */
+    { 1, 1, 4, 0x0fu }, /* fa */
+    { 1, 1, 4, 0x0fu }, /* fb */
+    { 1, 1, 4, 0x0fu }, /* fc */
+    { 1, 1, 4, 0x0fu }, /* fd */
+    { 1, 1, 4, 0x0fu }, /* fe */
+    { 0, 1, 0, 0x00u }, /* ff */
 };
 
 static int fail(const char *message, unsigned opcode)
@@ -363,8 +364,8 @@ static int run_opcode_witnesses(void)
 
         if (!make_machine((uint8_t)opcode, &machine)) return 0;
         if (!run_exact(machine, 10u, &result) || result.guest_cycles != 10u ||
-            !run_exact(machine, 12u, &result) || result.guest_cycles != 12u ||
-            !run_exact(machine, 12u, &result) || result.guest_cycles != 12u ||
+            !run_exact(machine, 4u, &result) || result.guest_cycles != 4u ||
+            !run_exact(machine, 8u, &result) || result.guest_cycles != 8u ||
             ik_machine_snapshot(machine, &before) != IK_STATUS_OK) {
             ik_machine_destroy(machine);
             return fail("could not seed opcode witness", opcode);
@@ -381,6 +382,13 @@ static int run_opcode_witnesses(void)
             continue;
         }
 
+        if (!run_exact(machine, expected->phi - 1u, &result) ||
+            result.guest_cycles != 0u || result.stop_reason != IK_STOP_BUDGET ||
+            result.has_fetch || ik_machine_snapshot(machine, &after) != IK_STATUS_OK ||
+            memcmp(&before, &after, sizeof(before)) != 0) {
+            ik_machine_destroy(machine);
+            return fail("instruction started with one Phi missing", opcode);
+        }
         if (!run_exact(machine, expected->phi, &result) ||
             result.guest_cycles != expected->phi ||
             result.last_opcode != opcode ||
@@ -391,7 +399,8 @@ static int run_opcode_witnesses(void)
         }
         if (opcode != 0x0cu && opcode != 0x0du && opcode != 0x1cu &&
             opcode != 0x28u && opcode != 0x29u &&
-            !(opcode >= 0x80u && opcode <= 0x9fu) &&
+            !(opcode >= 0x80u && opcode <= 0x87u) &&
+            !(opcode >= 0x8fu && opcode <= 0x9fu) &&
             result.pc0 != (uint16_t)(4u + expected->bytes)) {
             ik_machine_destroy(machine);
             return fail("instruction consumed a different number of operand bytes", opcode);
@@ -419,8 +428,8 @@ static int test_budget_atomicity(void)
 
     if (!make_machine(0x2au, &machine)) return 0;
     if (!run_exact(machine, 10u, &result) || result.guest_cycles != 10u ||
-        !run_exact(machine, 12u, &result) || result.guest_cycles != 12u ||
-        !run_exact(machine, 12u, &result) || result.guest_cycles != 12u ||
+        !run_exact(machine, 4u, &result) || result.guest_cycles != 4u ||
+        !run_exact(machine, 8u, &result) || result.guest_cycles != 8u ||
         ik_machine_snapshot(machine, &before) != IK_STATUS_OK) {
         ik_machine_destroy(machine);
         return fail("opcode setup failed", 0x2au);
@@ -446,12 +455,11 @@ static int test_branches_and_call_stack(void)
     ik_machine *machine = NULL;
     ik_run_result result;
     ik_snapshot snapshot;
-    const uint8_t call_program[] = {0x28u, 0x00u, 0x06u, 0x2bu,
-                                    0x2bu, 0x2bu, 0x1cu};
+    const uint8_t call_program[] = {0x20u, 0xffu, 0x28u, 0x01u, 0x06u};
+    const uint8_t jump_program[] = {0x20u, 0xffu, 0x29u, 0x01u, 0x06u};
 
     if (!make_machine_operands(0x81u, 0xfeu, 0u, &machine) ||
-        !run_exact(machine, 10u, &result) || !run_exact(machine, 12u, &result) ||
-        !run_exact(machine, 12u, &result) || !run_exact(machine, 14u, &result) ||
+        !run_exact(machine, 22u, &result) || !run_exact(machine, 14u, &result) ||
         result.guest_cycles != 14u || result.pc0 != 3u) {
         if (machine != NULL) ik_machine_destroy(machine);
         return fail("ROMC 01 did not add a signed offset to the displacement address", 0x81u);
@@ -459,8 +467,7 @@ static int test_branches_and_call_stack(void)
     ik_machine_destroy(machine);
 
     if (!make_machine_operands(0x80u, 0x7fu, 0u, &machine) ||
-        !run_exact(machine, 10u, &result) || !run_exact(machine, 12u, &result) ||
-        !run_exact(machine, 12u, &result) || !run_exact(machine, 12u, &result) ||
+        !run_exact(machine, 22u, &result) || !run_exact(machine, 12u, &result) ||
         result.guest_cycles != 12u || result.pc0 != 6u) {
         if (machine != NULL) ik_machine_destroy(machine);
         return fail("untaken BT did not skip its displacement in three S cycles", 0x80u);
@@ -468,8 +475,7 @@ static int test_branches_and_call_stack(void)
     ik_machine_destroy(machine);
 
     if (!make_machine_operands(0x91u, 0xfeu, 0u, &machine) ||
-        !run_exact(machine, 10u, &result) || !run_exact(machine, 12u, &result) ||
-        !run_exact(machine, 12u, &result) || !run_exact(machine, 12u, &result) ||
+        !run_exact(machine, 22u, &result) || !run_exact(machine, 12u, &result) ||
         result.guest_cycles != 12u || result.pc0 != 6u) {
         if (machine != NULL) ik_machine_destroy(machine);
         return fail("untaken BF did not preserve the fallthrough address", 0x91u);
@@ -477,20 +483,29 @@ static int test_branches_and_call_stack(void)
     ik_machine_destroy(machine);
 
     if (!make_machine_operands(0x90u, 0x7fu, 0u, &machine) ||
-        !run_exact(machine, 10u, &result) || !run_exact(machine, 12u, &result) ||
-        !run_exact(machine, 12u, &result) || !run_exact(machine, 14u, &result) ||
+        !run_exact(machine, 22u, &result) || !run_exact(machine, 14u, &result) ||
         result.guest_cycles != 14u || result.pc0 != 0x0084u) {
         if (machine != NULL) ik_machine_destroy(machine);
         return fail("empty BF condition did not take its signed forward displacement", 0x90u);
     }
     ik_machine_destroy(machine);
 
-    if (!make_program_machine(call_program, sizeof(call_program), 0x03ffu, 0u, &machine) ||
-        !run_exact(machine, 26u, &result) || result.pc0 != 6u || result.pc1 != 3u ||
-        !run_exact(machine, 12u, &result) || result.pc0 != 3u ||
-        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || snapshot.pc1 != 3u) {
+    if (!make_program_machine(call_program, sizeof(call_program), 0x0106u, 0x1cu, &machine) ||
+        !run_exact(machine, 36u, &result) || result.pc0 != 0x0106u || result.pc1 != 5u ||
+        !run_exact(machine, 8u, &result) || result.pc0 != 5u ||
+        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || snapshot.pc1 != 5u ||
+        snapshot.accumulator != 1u || snapshot.w != 0u) {
         if (machine != NULL) ik_machine_destroy(machine);
         return fail("PI and POP did not preserve the return counter", 0x28u);
+    }
+    ik_machine_destroy(machine);
+
+    if (!make_program_machine(jump_program, sizeof(jump_program), 0x03ffu, 0u, &machine) ||
+        !run_exact(machine, 32u, &result) || result.pc0 != 0x0106u || result.pc1 != 0u ||
+        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
+        snapshot.accumulator != 1u || snapshot.w != 0u) {
+        if (machine != NULL) ik_machine_destroy(machine);
+        return fail("JMP did not leave the target high byte in A", 0x29u);
     }
     ik_machine_destroy(machine);
     return 1;
@@ -516,10 +531,10 @@ static int test_isar_and_data_counters(void)
 
     if (!make_program_machine(indirect_program, sizeof(indirect_program), 0x03ffu, 0u,
                               &machine) ||
-        !run_exact(machine, 46u, &result) ||
+        !run_exact(machine, 22u, &result) ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
         snapshot.isar != 0x20u || snapshot.scratchpad[0x27] != 0xa5u ||
-        !run_exact(machine, 12u, &result) ||
+        !run_exact(machine, 4u, &result) ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
         snapshot.isar != 0x27u || snapshot.accumulator != 0u) {
         if (machine != NULL) ik_machine_destroy(machine);
@@ -590,12 +605,12 @@ static int test_flags_decimal_and_interrupt_control(void)
 
     if (!make_program_machine(interrupt_program, sizeof(interrupt_program), 0x03ffu,
                               0u, &machine) ||
-        !run_exact(machine, 12u, &result) || result.pc0 != 1u ||
+        !run_exact(machine, 8u, &result) || result.pc0 != 1u ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || (snapshot.w & 0x10u) == 0u ||
-        !run_exact(machine, 12u, &result) || result.pc0 != 2u ||
-        !run_exact(machine, 12u, &result) ||
+        !run_exact(machine, 4u, &result) || result.pc0 != 2u ||
+        !run_exact(machine, 8u, &result) ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || (snapshot.w & 0x10u) != 0u ||
-        !run_exact(machine, 12u, &result) || result.pc0 != 4u ||
+        !run_exact(machine, 8u, &result) || result.pc0 != 4u ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || (snapshot.w & 0x10u) == 0u ||
         ik_machine_cold_reset(machine) != IK_STATUS_OK ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK || snapshot.w != 0u ||
@@ -604,6 +619,172 @@ static int test_flags_decimal_and_interrupt_control(void)
         return fail("DI/EI, no-source interrupt behavior, or reset state disagreed", 0x1au);
     }
     ik_machine_destroy(machine);
+    return 1;
+}
+
+static int signed_value(unsigned byte)
+{
+    return byte < 128u ? (int)byte : (int)byte - 256;
+}
+
+/* A signed range check gives an independent overflow oracle for the
+ * carry-out XOR used by the F3850 ALU. */
+static unsigned binary_flags(unsigned byte, int signed_result, int carry)
+{
+    return (byte < 128u ? 1u : 0u) | (carry ? 2u : 0u) |
+           (byte == 0u ? 4u : 0u) |
+           (signed_result < -128 || signed_result > 127 ? 8u : 0u);
+}
+
+static int check_alu(unsigned opcode, unsigned left, unsigned right,
+                     unsigned accumulator, unsigned flags)
+{
+    const unsigned icb = ((left ^ right) & 1u) << 4u;
+    uint8_t program[] = {
+        0x20u, (uint8_t)right, 0x50u,  /* Also prepare scratchpad R0. */
+        icb ? 0x1bu : 0x1au,
+        0x2au, 0x00u, 0x20u,         /* Also prepare the memory operand. */
+        0x20u, (uint8_t)left, (uint8_t)opcode, (uint8_t)right
+    };
+    const opcode_witness *witness = &opcode_table[opcode];
+    ik_machine *machine = NULL;
+    ik_snapshot snapshot;
+    ik_run_result result;
+    int ok;
+
+    if (!make_program_machine(program, sizeof(program), 0x0020u, (uint8_t)right,
+                              &machine)) return 0;
+    ok = run_exact(machine, 56u, &result) && result.guest_cycles == 56u &&
+         run_exact(machine, witness->phi, &result) &&
+         result.guest_cycles == witness->phi && result.pc0 == 9u + witness->bytes &&
+         ik_machine_snapshot(machine, &snapshot) == IK_STATUS_OK &&
+         snapshot.accumulator == accumulator && snapshot.w == (flags | icb) &&
+         snapshot.dc0 == (opcode >= 0x88u && opcode <= 0x8du ? 0x21u : 0x20u) &&
+         snapshot.scratchpad[0] == right;
+    ik_machine_destroy(machine);
+    if (ok) return 1;
+    fprintf(stderr, "ALU operands A=%02x operand=%02x expected A=%02x W=%02x\n",
+            left, right, accumulator, flags | icb);
+    return fail("generated arithmetic/status witness disagreed", opcode);
+}
+
+static int test_binary_alu_matrix(void)
+{
+    unsigned left;
+    unsigned right;
+
+    for (left = 0u; left < 256u; ++left) {
+        for (right = 0u; right < 256u; ++right) {
+            unsigned sum = (left + right) % 256u;
+            int signed_sum = signed_value(left) + signed_value(right);
+            unsigned sum_flags = binary_flags(sum, signed_sum, left + right >= 256u);
+            unsigned diff = (256u + right - left) % 256u;
+            int signed_diff = signed_value(right) - signed_value(left);
+            unsigned diff_flags = binary_flags(diff, signed_diff, right >= left);
+
+            if (!check_alu(0x24u, left, right, sum, sum_flags) ||
+                !check_alu(0x88u, left, right, sum, sum_flags) ||
+                !check_alu(0xc0u, left, right, sum, sum_flags) ||
+                !check_alu(0x25u, left, right, left, diff_flags) ||
+                !check_alu(0x8du, left, right, left, diff_flags)) return 0;
+        }
+    }
+    return 1;
+}
+
+static unsigned packed_decimal(unsigned value)
+{
+    return 16u * (value / 10u) + value % 10u;
+}
+
+static int test_decimal_alu_matrix(void)
+{
+    unsigned augend;
+    unsigned addend;
+
+    for (augend = 0u; augend < 100u; ++augend) {
+        for (addend = 0u; addend < 100u; ++addend) {
+            unsigned left = packed_decimal(augend) + 0x66u;
+            unsigned right = packed_decimal(addend);
+            unsigned result = packed_decimal((augend + addend) % 100u);
+            unsigned flags = binary_flags((left + right) % 256u,
+                                          signed_value(left) + signed_value(right),
+                                          augend + addend >= 100u);
+            if (!check_alu(0x89u, left, right, result, flags) ||
+                !check_alu(0xd0u, left, right, result, flags)) return 0;
+        }
+    }
+    /* Without priming, the digit correction wraps independently. */
+    return check_alu(0x89u, 0u, 0u, 0xaau, 0x05u) &&
+           check_alu(0xd0u, 0x0fu, 0x01u, 0xb0u, 0x01u);
+}
+
+static int check_branch(unsigned opcode, unsigned w, unsigned isar_low,
+                        uint8_t displacement, uint16_t target, unsigned clocks)
+{
+    uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE] = {
+        [0] = 0x29u, 0x01u, 0x00u,
+        [0x0100] = 0x20u, (uint8_t)w, 0x59u, 0x1du, 0x67u,
+        (uint8_t)(0x68u + isar_low), (uint8_t)opcode, displacement
+    };
+    ik_machine *machine = NULL;
+    ik_snapshot before;
+    ik_snapshot after;
+    ik_run_result result;
+    int ok;
+
+    if (!create_machine(psu1, &machine)) return 0;
+    ok = run_exact(machine, 52u, &result) && result.pc0 == 0x0106u &&
+         ik_machine_snapshot(machine, &before) == IK_STATUS_OK &&
+         run_exact(machine, clocks - 1u, &result) && result.guest_cycles == 0u &&
+         !result.has_fetch && result.stop_reason == IK_STOP_BUDGET &&
+         ik_machine_snapshot(machine, &after) == IK_STATUS_OK &&
+         memcmp(&before, &after, sizeof(before)) == 0 &&
+         run_exact(machine, clocks, &result) && result.guest_cycles == clocks &&
+         result.pc0 == target && result.stop_reason == IK_STOP_BUDGET &&
+         result.first_fetch == 0x0106u && result.last_fetch == 0x0107u &&
+         ik_machine_snapshot(machine, &after) == IK_STATUS_OK &&
+         after.w == w && after.isar == 0x38u + isar_low && after.pc1 == before.pc1 &&
+         after.accumulator == before.accumulator;
+    ik_machine_destroy(machine);
+    if (ok) return 1;
+    fprintf(stderr, "Branch W=%02x ISARL=%u disp=%02x expected PC0=%04x Phi=%u\n",
+            w, isar_low, (unsigned)displacement, (unsigned)target, clocks);
+    return fail("generated branch witness disagreed", opcode);
+}
+
+static int test_branch_matrix(void)
+{
+    static const struct {
+        uint8_t displacement;
+        uint16_t target;
+    } offsets[] = {
+        {0x80u, 0x0087u}, {0xffu, 0x0106u}, {0x00u, 0x0107u}, {0x7fu, 0x0186u}
+    };
+    size_t offset;
+    unsigned mask;
+    unsigned w;
+    unsigned low;
+
+    for (offset = 0u; offset < sizeof(offsets) / sizeof(offsets[0]); ++offset) {
+        for (w = 0u; w < 32u; ++w) {
+            for (mask = 0u; mask < 16u; ++mask) {
+                int overlap = (mask & w) != 0u;
+                if (!check_branch(0x90u + mask, w, 0u, offsets[offset].displacement,
+                                  overlap ? 0x0108u : offsets[offset].target,
+                                  overlap ? 12u : 14u)) return 0;
+                if (mask < 8u &&
+                    !check_branch(0x80u + mask, w, 0u, offsets[offset].displacement,
+                                  overlap ? offsets[offset].target : 0x0108u,
+                                  overlap ? 14u : 12u)) return 0;
+            }
+        }
+        for (low = 0u; low < 8u; ++low) {
+            if (!check_branch(0x8fu, 0x1fu, low, offsets[offset].displacement,
+                              low == 7u ? 0x0108u : offsets[offset].target,
+                              low == 7u ? 8u : 10u)) return 0;
+        }
+    }
     return 1;
 }
 
@@ -813,7 +994,7 @@ static int test_original_input_ports(void)
     input.panel_pressed = 0u;
     input.right_hand_pressed = 0u;
     input.left_hand_pressed = 0u;
-    if (!run_exact(machine, 130u, &result) ||
+    if (!run_exact(machine, 106u, &result) ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
         snapshot.scratchpad[0] != 0x5au || snapshot.scratchpad[1] != 0xa5u ||
         snapshot.scratchpad[2] != 0xf4u || snapshot.right_hand_pressed != 0xa5u ||
@@ -829,7 +1010,7 @@ static int test_original_input_ports(void)
         input.left_hand_pressed = 0u;
         if (!make_program_machine(read_all, sizeof(read_all), 0x03ffu, 0u, &machine) ||
             ik_machine_set_channel_f_input(machine, &input) != IK_STATUS_OK ||
-            !run_exact(machine, 130u, &result) ||
+            !run_exact(machine, 106u, &result) ||
             ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
             snapshot.scratchpad[2] != (uint8_t)~(1u << panel_bit) ||
             snapshot.scratchpad[0] != 0xffu || snapshot.scratchpad[1] != 0xffu) {
@@ -845,7 +1026,7 @@ static int test_original_input_ports(void)
         input.left_hand_pressed = 0u;
         if (!make_program_machine(read_all, sizeof(read_all), 0x03ffu, 0u, &machine) ||
             ik_machine_set_channel_f_input(machine, &input) != IK_STATUS_OK ||
-            !run_exact(machine, 130u, &result) ||
+            !run_exact(machine, 106u, &result) ||
             ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
             snapshot.scratchpad[0] != (uint8_t)~(1u << button_bit) ||
             snapshot.scratchpad[1] != 0xffu) {
@@ -859,7 +1040,7 @@ static int test_original_input_ports(void)
         input.left_hand_pressed = (uint8_t)(1u << button_bit);
         if (!make_program_machine(read_all, sizeof(read_all), 0x03ffu, 0u, &machine) ||
             ik_machine_set_channel_f_input(machine, &input) != IK_STATUS_OK ||
-            !run_exact(machine, 130u, &result) ||
+            !run_exact(machine, 106u, &result) ||
             ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
             snapshot.scratchpad[1] != (uint8_t)~(1u << button_bit) ||
             snapshot.scratchpad[0] != 0xffu) {
@@ -875,7 +1056,7 @@ static int test_original_input_ports(void)
     input.left_hand_pressed = 0xffu;
     if (!make_program_machine(disable_read, sizeof(disable_read), 0x03ffu, 0u, &machine) ||
         ik_machine_set_channel_f_input(machine, &input) != IK_STATUS_OK ||
-        !run_exact(machine, 130u, &result) ||
+        !run_exact(machine, 106u, &result) ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
         snapshot.scratchpad[0] != 0xffu || snapshot.scratchpad[1] != 0xffu) {
         if (machine != NULL) ik_machine_destroy(machine);
@@ -903,9 +1084,8 @@ static int build_tone_program(guest_program *program, uint8_t selector, int retr
     memset(program, 0, sizeof(*program));
     if (!emit_li(program, (uint8_t)(selector << 6u)) || !emit_outs(program, 5u)) return 0;
     if (retrigger) {
-        loop = 2u;
-        return emit(program, 0x29u) && emit(program, (uint8_t)(loop >> 8u)) &&
-               emit(program, (uint8_t)loop);
+        /* BR back to OUTS 5 while preserving the selector in A. */
+        return emit(program, 0x90u) && emit(program, 0xfeu);
     }
     if (!emit(program, 0x29u) || !emit(program, 0u) || !emit(program, 6u) ||
         !emit(program, 0x2bu)) return 0;
@@ -1155,11 +1335,14 @@ int main(int argc, char **argv)
     if (argc != 1 || !test_indirect_cart_boot_draws() ||
         !run_opcode_witnesses() || !test_budget_atomicity() ||
         !test_branches_and_call_stack() || !test_isar_and_data_counters() ||
-        !test_flags_decimal_and_interrupt_control()) return EXIT_FAILURE;
+        !test_flags_decimal_and_interrupt_control() ||
+        !test_binary_alu_matrix() || !test_decimal_alu_matrix() ||
+        !test_branch_matrix()) return EXIT_FAILURE;
     puts("ok 1 - all documented and reserved F3850 encodings match independent opcode witnesses");
     puts("ok 2 - original DCI exact and one-Phi-short budgets preserve atomic retirement");
     puts("ok 3 - ROMC 01 branches and PI/POP preserve source-derived PC0/PC1 behavior");
     puts("ok 4 - ROMC memory, DCO exchange and ISAR low-bank wrap match literal witnesses");
     puts("ok 5 - arithmetic/decimal flags and DI/EI/reset follow the original F8 guide");
+    puts("ok 6 - generated binary, BCD and branch matrices match independent expectations");
     return EXIT_SUCCESS;
 }

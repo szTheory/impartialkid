@@ -78,13 +78,18 @@ The original profile implements the F3850 opcode families and W status bits
 from Fairchild's [F8 Guide to Programming (1976), opcode, status, ROMC and
 timing tables](https://www.bitsavers.org/components/fairchild/f8/67095664_F8_Guide_To_Programming_1976.pdf)
 and the [F8 User's Guide (May 1976)](https://bitsavers.trailing-edge.com/components/fairchild/f8/67095665B_F8_Users_Guide_May76.pdf).
-The source-derived witness lists every encoding, reserved disposition, length,
-Phi count and affected flags; directed cases cover ROMC counters, signed branch
-bases, call/return, ISAR wrapping, decimal and binary flags, DI/EI, and bounded
-retirement. ROMC 01 uses the displacement byte address as its base without
-increment; untaken conditional branches use ROMC 03 and increment over that
-byte. The console has no modeled external interrupt source, so DI/EI update the
-instruction-visible inhibit bit while no interrupt vector is fabricated.
+The native test checks every encoding and uses exact and one-Phi-short
+budgets for legal instructions. Generated programs cover all byte pairs for
+binary add and compare and all two-digit packed decimal pairs for AMD and ASD.
+The decimal instructions take their status from the binary sum, then correct
+each digit separately using its carry. PI and JMP leave the high byte of the
+target in the accumulator.
+
+The branch matrix covers every BT and BF condition mask and W value, all BR7
+low ISAR values, and offsets at and around the signed boundaries. ROMC 01 adds
+the signed offset to the displacement byte address. Untaken branches use
+ROMC 03 and advance past that byte. The console has no modeled external
+interrupt source, so DI and EI update the instruction-visible interrupt bit.
 
 One original guest cycle is one Phi period at 3,579,545 / 2 Hz. Instruction
 effects retire atomically; an instruction that crosses a frame boundary carries
