@@ -209,7 +209,9 @@ class Sandbox(unittest.TestCase):
 
 def launch(home, tmp):
     """Expand the installed command the way ES-DE does and run the stand-in."""
-    command = ET.parse(home / SYSTEMS_XML).getroot().findtext("system/command")
+    command = next(system.findtext("command")
+                   for system in ET.parse(home / SYSTEMS_XML).getroot().findall("system")
+                   if system.findtext("name").strip() == "channelf")
     cart = pathlib.Path(tmp) / "roms" / "supported cart with spaces.bin"
     record = pathlib.Path(tmp) / "record.json"
     expanded = (command

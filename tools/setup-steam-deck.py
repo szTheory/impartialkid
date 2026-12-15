@@ -240,6 +240,145 @@ def template_command(template):
     return (systems[0].findtext("command") or "").strip()
 
 
+# The Channel F entry in ES-DE's custom systems file
+
+TAG = re.compile(rb"""<[^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>""")
+
+
+def not_edited(path):
+    return (f"{path} may carry loadExclusive outside the list or be malformed; "
+            "setup does not edit it")
+
+
+def scan_systems(data, path):
+    """Return the byte span of each system directly under systemList and the list itself."""
+    if len(data) > TEXT_LIMIT:
+        raise Refusal(f"{path} is larger than {TEXT_LIMIT} bytes")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refusal(f"{path} is not valid UTF-8") from None
+    parser = xml.parsers.expat.ParserCreate()
+    stack, systems, found = [], [], {}
+
+    def refuse_doctype(*_):
+        raise Refusal(f"DOCTYPE is not accepted in {path}")
+
+    def declaration(_version, encoding, _standalone):
+        if encoding and encoding.upper().replace("_", "-") not in ("UTF-8", "UTF8"):
+            raise Refusal(f"{path} declares the encoding {encoding}; only UTF-8 is accepted")
+
+    def start(tag, _attributes):
+        if not stack and tag != "systemList":
+            raise Refusal(f"the root of {path} is {tag}, not systemList; {not_edited(path)}")
+        index = parser.CurrentByteIndex
+        if not stack:
+            found["start"] = index
+        if [name for name, _ in stack] == ["systemList"] and tag == "system":
+            systems.append([index, None])
+        stack.append((tag, index))
+
+    def end(tag):
+        index = parser.CurrentByteIndex
+        _, opened = stack.pop()
+        # An empty-element tag ends where its end event is reported.
+        empty = TAG.match(data, opened).group().endswith(b"/>")
+        finish = index if empty else data.index(b">", index) + 1
+        if [name for name, _ in stack] == ["systemList"] and tag == "system":
+            systems[-1][1] = finish
+        if not stack:
+            found["close"] = None if empty else index
+            found["end"] = finish
+
+    parser.StartDoctypeDeclHandler = refuse_doctype
+    parser.XmlDeclHandler = declaration
+    parser.StartElementHandler, parser.EndElementHandler = start, end
+    try:
+        parser.Parse(data, True)
+    except xml.parsers.expat.ExpatError as error:
+        raise Refusal(f"{path} could not be parsed ({error}); {not_edited(path)}") from error
+    return [tuple(span) for span in systems], found
+
+
+def system_spans(data):
+    """The byte spans of the system elements under systemList, and the list's own offsets."""
+    return scan_systems(data, "the ES-DE systems data")
+
+
+def system_name(data, span, path):
+    try:
+        element = ElementTree.fromstring(data[span[0]:span[1]])
+    except ElementTree.ParseError as error:
+        raise Refusal(f"a system element in {path} cannot be read: {error}") from error
+    return (element.findtext("name") or "").strip()
+
+
+def canonical(element):
+    """Tags, attributes, stripped text and child order; comments never count."""
+    return (element.tag, tuple(sorted(element.attrib.items())), (element.text or "").strip(),
+            tuple(canonical(child) for child in element))
+
+
+def describe_commands(element):
+    commands = [f"{command.get('label') or '(no label)'}: {(command.text or '').strip()}"
+                for command in element.findall("command")]
+    return "; ".join(commands) or "no command"
+
+
+def plan_channelf_entry(existing, template, replace, path="the ES-DE systems file"):
+    """The new bytes for the custom systems file, or None when nothing needs writing."""
+    template_spans, _ = scan_systems(template, "the archive's ES-DE template")
+    named = [span for span in template_spans
+             if system_name(template, span, "the archive's ES-DE template") == "channelf"]
+    if len(named) != 1:
+        raise Refusal("the archive's ES-DE template is not one channelf system")
+    wanted = bytes(template[named[0][0]:named[0][1]])
+    wanted_form = canonical(ElementTree.fromstring(wanted))
+    if existing is None:
+        return template
+
+    spans, root = scan_systems(existing, path)
+    names = [system_name(existing, span, path) for span in spans]
+    matches = [span for span, name in zip(spans, names) if name == "channelf"]
+    if len(matches) > 1:
+        raise Refusal(f"{path} has {len(matches)} channelf entries; setup does not choose between them")
+    eol = b"\r\n" if b"\r\n" in existing else b"\n"
+    element = wanted.replace(b"\r\n", b"\n").replace(b"\n", eol)
+
+    if matches:
+        found = ElementTree.fromstring(existing[matches[0][0]:matches[0][1]])
+        if canonical(found) == wanted_form:
+            return None
+        if not replace:
+            raise Refusal(f"{path} already has a different channelf entry ({describe_commands(found)}); "
+                          "use --replace to keep the originals in a backup and install this one")
+        result = existing[:matches[0][0]] + element + existing[matches[0][1]:]
+    else:
+        if root["close"] is None:
+            tag = existing[root["start"]:root["end"]]
+            opening = tag[:-2].rstrip() + b">"
+            result = (existing[:root["start"]] + opening + eol + b"  " + element + eol
+                      + b"</systemList>" + existing[root["end"]:])
+        else:
+            lead = b"" if existing[:root["close"]].endswith(b"\n") else eol
+            result = (existing[:root["close"]] + lead + b"  " + element + eol
+                      + existing[root["close"]:])
+
+    # Prove the edit before anything is written.
+    new_spans, _ = scan_systems(result, path)
+    new_names = [system_name(result, span, path) for span in new_spans]
+    channelf = [span for span, name in zip(new_spans, new_names) if name == "channelf"]
+    others = [result[span[0]:span[1]] for span, name in zip(new_spans, new_names)
+              if name != "channelf"]
+    before = [existing[span[0]:span[1]] for span, name in zip(spans, names)
+              if name != "channelf"]
+    if (len(channelf) != 1
+            or canonical(ElementTree.fromstring(result[channelf[0][0]:channelf[0][1]])) != wanted_form
+            or others != before):
+        raise Refusal(f"the edit to {path} did not pass its own check; nothing was written")
+    return result
+
+
 # Destinations
 
 def expand_home(value, home):
@@ -485,13 +624,27 @@ def preflight(candidate, home, environ, replace):
             raise Refusal(f"not a directory: {target.parent}")
         if os.path.lexists(target) and not stat.S_ISREG(os.lstat(target).st_mode):
             raise Refusal(f"destination is a symbolic link or not a regular file: {target}")
-        if os.path.lexists(target):
-            raise Refusal(f"destination already exists: {target}")
 
-    changes = (
-        Change(core_path, candidate.core, 0o644, None, "core"),
-        Change(systems_path, candidate.template, 0o644, None, "systems"),
-    )
+    changes = []
+    if not os.path.lexists(core_path):
+        changes.append(Change(core_path, candidate.core, 0o644, None, "core"))
+    else:
+        found = file_digest(core_path)
+        if found != candidate.core_sha256:
+            if not replace:
+                raise Refusal(f"a different core is installed at {core_path} (SHA-256 {found}); "
+                              "use --replace to keep it in a backup and install this one")
+            changes.append(Change(core_path, candidate.core,
+                                  stat.S_IMODE(os.lstat(core_path).st_mode), found, "core"))
+    existing = (read_bounded(systems_path, TEXT_LIMIT)
+                if os.path.lexists(systems_path) else None)
+    edited = plan_channelf_entry(existing, candidate.template, replace, str(systems_path))
+    if edited is not None:
+        changes.append(Change(
+            systems_path, edited,
+            0o644 if existing is None else stat.S_IMODE(os.lstat(systems_path).st_mode),
+            None if existing is None else digest(existing), "systems"))
+    changes = tuple(changes)
     command = (template_command(candidate.template)
                .replace("%EMULATOR_RETROARCH%", str(launch.emulator))
                .replace("%CORE_RETROARCH%", str(core_dir)))
@@ -535,6 +688,38 @@ def write_journal(state_dir, journal):
     replace_file(state_dir / "journal.json", data, 0o600, temp)
 
 
+def take_backup(state_dir, transaction, change):
+    """Copy the file about to be replaced, verify the copy and return its path."""
+    directory = state_dir / "backups" / transaction
+    for missing in missing_directories(directory):
+        os.mkdir(missing, 0o700)
+    data = read_bounded(change.target, ARCHIVE_LIMIT)
+    if digest(data) != change.old_sha256:
+        raise Refusal(f"{change.target} changed while setup was running")
+    path = directory / change.kind
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as output:
+        output.write(data)
+        output.flush()
+        os.fchmod(output.fileno(), change.mode)
+        os.fsync(output.fileno())
+    sync_directory(directory)
+    if file_digest(path) != change.old_sha256:
+        raise Refusal(f"the backup of {change.target} does not read back")
+    return path
+
+
+def restore_backup(entry):
+    """Put the backed-up original back, verified, through the atomic replace."""
+    backup = entry["backup"]
+    if backup is None or not os.path.lexists(backup):
+        raise Refusal(f"the backup of {entry['target']} is missing")
+    data = read_bounded(Path(backup), ARCHIVE_LIMIT)
+    if digest(data) != entry["old_sha256"]:
+        raise Refusal(f"the backup {backup} was altered")
+    replace_file(Path(entry["target"]), data, entry["mode"], Path(entry["temp"]))
+
+
 def rollback(state_dir):
     """Remove everything the journaled run added. Safe to repeat."""
     journal_path = state_dir / "journal.json"
@@ -548,9 +733,11 @@ def rollback(state_dir):
         target = Path(entry["target"])
         if os.path.lexists(entry["temp"]):
             os.unlink(entry["temp"])
-        if (not entry["existed"] and os.path.lexists(target)
-                and file_digest(target) == entry["new_sha256"]):
-            os.unlink(target)
+        if os.path.lexists(target) and file_digest(target) == entry["new_sha256"]:
+            if entry["existed"]:
+                restore_backup(entry)
+            else:
+                os.unlink(target)
         for directory in reversed(entry["created_dirs"]):
             if os.path.isdir(directory) and not os.listdir(directory):
                 os.rmdir(directory)
@@ -571,9 +758,9 @@ def verify_installed(plan):
 
 
 def apply_plan(plan, state_dir):
-    """Write the planned changes under a journal and return the applied plan."""
+    """Write the planned changes under a journal; return the plan and kept backups."""
     if not plan.changes:
-        return plan
+        return plan, []
     for directory in missing_directories(state_dir):
         os.mkdir(directory, 0o700)
     os.chmod(state_dir, 0o700)
@@ -587,19 +774,27 @@ def apply_plan(plan, state_dir):
         if os.path.lexists(journal_path):
             raise Refusal(f"an unfinished setup run left its journal at {journal_path}")
         plan = preflight(plan.candidate, plan.home, plan.environ, plan.replace)
+        if not plan.changes:
+            return plan, []
         transaction = (datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                        + "-" + os.urandom(4).hex())
         journal = {"version": 1, "transaction": transaction, "status": "applying",
                    "replace": plan.replace, "entries": []}
+        kept = []
         try:
             for change in plan.changes:
                 target = change.target
                 temp = target.parent / f".{target.name}.ik-setup-{transaction}.tmp"
+                backup = None
+                if change.old_sha256 is not None:
+                    backup = take_backup(state_dir, transaction, change)
+                    kept.append((target, backup))
                 created = missing_directories(target.parent)
                 journal["entries"].append({
                     "target": str(target), "existed": change.old_sha256 is not None,
                     "mode": change.mode, "old_sha256": change.old_sha256,
-                    "new_sha256": digest(change.data), "backup": None, "temp": str(temp),
+                    "new_sha256": digest(change.data),
+                    "backup": None if backup is None else str(backup), "temp": str(temp),
                     "created_dirs": [str(directory) for directory in created]})
                 write_journal(state_dir, journal)
                 for directory in created:
@@ -615,6 +810,9 @@ def apply_plan(plan, state_dir):
             except BaseException as failure:
                 raise SetupFailed(f"Setup failed ({error!r}) and restoring also failed "
                                   f"({failure!r}). The journal is at {journal_path}.") from failure
+            for _, backup in kept:
+                if os.path.lexists(backup):
+                    os.unlink(backup)
             raise SetupFailed(f"Setup failed ({error}); all changes were restored.") from error
         try:
             os.unlink(journal_path)
@@ -623,7 +821,7 @@ def apply_plan(plan, state_dir):
                   file=sys.stderr)
     finally:
         os.close(lock)
-    return plan
+    return plan, kept
 
 
 # Command line
@@ -658,18 +856,25 @@ def main(argv=None):
         home = Path.home()
         candidate = load_candidate(arguments.archive, arguments.sha256)
         plan = preflight(candidate, home, os.environ, arguments.replace)
-        plan = apply_plan(plan, home / ".local" / "state" / "impartialkid-setup")
+        plan, kept = apply_plan(plan, home / ".local" / "state" / "impartialkid-setup")
     except (Refusal, OSError, UnicodeError) as error:
         print(f"Refused: {error}. Nothing was changed.", file=sys.stderr)
         return 1
     except SetupFailed as error:
         print(error, file=sys.stderr)
         return 1
+    if not plan.changes:
+        print("Already installed.")
+        print(f"Core SHA-256: {plan.candidate.core_sha256}")
+        print(f"Launch command: {plan.command}")
+        return 0
     print(f"Installed core: {plan.core_path}")
     print(f"Core SHA-256: {plan.candidate.core_sha256}")
     print(f"ES-DE custom systems: {plan.systems_path}")
     print(f"ES-DE application directory assumed: {plan.appdata}")
     print(f"Launch command: {plan.command}")
+    for target, backup in kept:
+        print(f"Backup of the original {target.name}: {backup}")
     print("Restart ES-DE to load the entry.")
     return 0
 
