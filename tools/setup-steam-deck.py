@@ -42,6 +42,7 @@ ARCHIVE_LIMIT = 64 * 1024 * 1024
 EXPANDED_LIMIT = 32 * 1024 * 1024
 TEXT_LIMIT = 4 * 1024 * 1024
 CORE_NAME = "impartialkid_libretro.so"
+CORE_LIBRARY_NAME = "Impartialkid Channel F"
 FLATPAK_APP = "org.libretro.RetroArch"
 SYSTEM_FLATPAK_EXPORTS = Path("/var/lib/flatpak/exports/bin")
 
@@ -66,6 +67,13 @@ class RetroArchDirs:
     config: Path
     cores: Path
     system: Path
+
+
+@dataclass(frozen=True)
+class FindRules:
+    """A custom RETROARCH definition; None keeps the bundled rule."""
+    emulator: tuple[tuple[str, ...], tuple[str, ...]] | None
+    cores: tuple[str, ...] | None
 
 
 @dataclass(frozen=True)
@@ -232,28 +240,85 @@ def template_command(template):
 
 # Destinations
 
+def expand_home(value, home):
+    return str(home) + value[1:] if value == "~" or value.startswith("~/") else value
+
+
+def checked_directory(key, value, where, home):
+    """A frontend directory value setup can use without guessing."""
+    if value == "":
+        raise Refusal(f"{key} is empty in {where}")
+    if value == "default":
+        raise Refusal(f"{key} is 'default' in {where}; set a directory")
+    if value.startswith(":"):
+        raise Refusal(f"{key} starts with ':' in {where}; that is inside RetroArch's application")
+    value = expand_home(value, home)
+    if value == "/app" or value.startswith("/app/"):
+        raise Refusal(f"{key} points inside the Flatpak sandbox ({value}) in {where}")
+    if not value.startswith("/"):
+        raise Refusal(f"{key} is relative ({value}) in {where}")
+    return Path(value)
+
+
+def parse_config(path):
+    quoted_keys = ("libretro_directory", "system_directory")
+    keys = quoted_keys + ("systemfiles_in_content_dir", "rgui_config_directory")
+    values = {}
+    for line in read_bounded(path, TEXT_LIMIT).decode("utf-8-sig").splitlines():
+        text = line.strip()
+        if text.startswith("#include"):
+            raise Refusal(f"{path} uses #include, which setup does not follow")
+        key, separator, rest = text.partition("=")
+        key, rest = key.strip(), rest.strip()
+        if not separator or key not in keys:
+            continue
+        quoted = re.fullmatch(r'"([^"]*)"', rest)
+        if quoted is None and key in quoted_keys:
+            raise Refusal(f"{key} is not in the quoted form key = \"value\" in {path}")
+        value = quoted[1] if quoted else rest
+        if values.setdefault(key, value) != value:
+            raise Refusal(f"{key} is set to different values in {path}")
+    return values
+
+
+def check_overrides(base, path):
+    """Core overrides must not redirect the directories setup relies on."""
+    folder = base / CORE_LIBRARY_NAME
+    for directory, _, names in os.walk(folder):
+        for name in sorted(names):
+            override = Path(directory) / name
+            if not name.lower().endswith(".cfg"):
+                continue
+            text = read_bounded(override, TEXT_LIMIT).decode("utf-8-sig")
+            if re.search(r"^\s*(#include|system_directory\s*=|libretro_directory\s*="
+                         r"|systemfiles_in_content_dir\s*=)", text, re.MULTILINE):
+                raise Refusal(f"the override {override} sets a directory or includes "
+                              f"another file; remove that line (configuration {path})")
+
+
 def read_retroarch_config(home):
     config = home / ".var" / "app" / FLATPAK_APP / "config" / "retroarch" / "retroarch.cfg"
     if not config.is_file():
         raise Refusal(f"no RetroArch Flatpak configuration at {config}; "
                       "start RetroArch once and quit it")
-    text = read_bounded(config, TEXT_LIMIT).decode("utf-8")
-    found = {}
-    for line in text.splitlines():
-        match = re.fullmatch(r'\s*(libretro_directory|system_directory)\s*=\s*"([^"]*)"\s*', line)
-        if match:
-            found[match[1]] = match[2]
+    values = parse_config(config)
+    if values.get("systemfiles_in_content_dir", "").lower() == "true":
+        raise Refusal(f"systemfiles_in_content_dir is true in {config}; "
+                      "the firmware would be searched beside each cartridge")
     directories = []
     for key in ("libretro_directory", "system_directory"):
-        if key not in found:
+        if key not in values:
             raise Refusal(f"{key} is not set in {config}")
-        value = found[key]
-        if value == "~" or value.startswith("~/"):
-            value = str(home) + value[1:]
-        directory = Path(value)
+        directory = checked_directory(key, values[key], config, home)
         if not directory.is_dir():
             raise Refusal(f"{key} is not an existing directory: {directory} (from {config})")
         directories.append(directory)
+    configured = values.get("rgui_config_directory", "")
+    if configured not in ("", "default"):
+        overrides = checked_directory("rgui_config_directory", configured, config, home)
+    else:
+        overrides = config.parent / "config"
+    check_overrides(overrides, config)
     return RetroArchDirs(config, *directories)
 
 
@@ -261,33 +326,83 @@ def find_esde_appdata(home, environ):
     configured = environ.get("ESDE_APPDATA_DIR")
     appdata = Path(configured) if configured else home / "ES-DE"
     if not (appdata / "settings" / "es_settings.xml").is_file():
-        raise Refusal(f"no ES-DE application directory with settings/es_settings.xml at {appdata}")
+        if not configured and (home / ".emulationstation").is_dir():
+            raise Refusal(f"only the older layout {home / '.emulationstation'} exists; "
+                          f"this setup supports the ES-DE application directory {appdata}")
+        raise Refusal(f"no ES-DE application directory with settings/es_settings.xml at "
+                      f"{appdata}; start ES-DE once and quit it")
     return appdata
 
 
+def read_find_rules(appdata, home):
+    """The custom RETROARCH rules ES-DE reads before its bundled ones."""
+    path = appdata / "custom_systems" / "es_find_rules.xml"
+    if not os.path.lexists(path):
+        return FindRules(None, None)
+    root = parse_xml(read_bounded(path, 1024 * 1024), path)
+    if root.tag != "ruleList":
+        raise Refusal(f"the root of {path} must be ruleList")
+
+    def entries(element, *kinds):
+        found = []
+        for kind in kinds:
+            for rule in element.findall("rule"):
+                if rule.get("type") != kind:
+                    continue
+                for entry in rule.findall("entry"):
+                    value = (entry.text or "").strip()
+                    if "%" in value or (kind != "systempath"
+                                        and not expand_home(value, home).startswith("/")):
+                        raise Refusal(f"the {kind} entry {value!r} in {path} "
+                                      "is not supported")
+                    found.append(expand_home(value, home))
+        return tuple(found)
+
+    def first(tag):
+        return next((element for element in root.findall(tag)
+                     if element.get("name") == "RETROARCH"), None)
+
+    emulator, core = first("emulator"), first("core")
+    return FindRules(
+        None if emulator is None else (entries(emulator, "systempath"),
+                                       entries(emulator, "staticpath")),
+        None if core is None else entries(core, "corepath"))
+
+
 def resolve_launch(home, path_env, custom_rules):
-    """Apply the bundled ES-DE Linux RETROARCH rules: first match wins."""
+    """Apply the ES-DE Linux RETROARCH rules, or the custom ones: first match wins."""
+    custom_rules = custom_rules or FindRules(None, None)
     system_export = SYSTEM_FLATPAK_EXPORTS / FLATPAK_APP
     user_export = home / ".local/share/flatpak/exports/bin" / FLATPAK_APP
-    emulator = None
-    for name in ("retroarch", FLATPAK_APP):
-        emulator = emulator or shutil.which(name, path=path_env)
-    for folder in ("Applications", "AppImages", ".local/share/applications",
-                   ".local/bin", "bin"):
-        pattern = os.path.join(glob.escape(str(home / folder)), "RetroArch-Linux*.AppImage")
-        emulator = emulator or next(iter(sorted(glob.glob(pattern))), None)
-    for export in (system_export, user_export):
-        emulator = emulator or (str(export) if export.exists() else None)
+    if custom_rules.emulator is None:
+        names = ("retroarch", FLATPAK_APP)
+        statics = [os.path.join(glob.escape(str(home / folder)), "RetroArch-Linux*.AppImage")
+                   for folder in ("Applications", "AppImages", ".local/share/applications",
+                                  ".local/bin", "bin")]
+        statics += [str(system_export), str(user_export)]
+    else:
+        names, statics = custom_rules.emulator
 
     exports = [export for export in (system_export, user_export) if export.exists()]
     if len(exports) != 1:
         found = ", ".join(map(str, exports)) or "none"
         raise Refusal("expected exactly one RetroArch Flatpak export at "
                       f"{system_export} or {user_export}; found {found}")
+    emulator = None
+    for name in names:
+        emulator = emulator or shutil.which(name, path=path_env)
+    for pattern in statics:
+        emulator = emulator or next((match for match in sorted(glob.glob(pattern))
+                                     if os.path.exists(match)), None)
+    if emulator is None:
+        raise Refusal("ES-DE's find rules found no RetroArch; "
+                      f"the Flatpak export is {exports[0]}")
     if not os.path.samefile(emulator, exports[0]):
         raise Refusal(f"ES-DE would launch {emulator} instead of the RetroArch Flatpak "
                       f"{exports[0]}")
 
+    if custom_rules.cores is not None:
+        return Launch(Path(emulator), tuple(Path(entry) for entry in custom_rules.cores))
     appimage_config = "RetroArch-Linux-x86_64.AppImage.home/.config/retroarch/cores"
     core_dirs = [
         home / ".config/retroarch/cores",
@@ -329,7 +444,7 @@ def preflight(candidate, home, environ, replace):
     """Check every destination without writing and return what would change."""
     retroarch = read_retroarch_config(home)
     appdata = find_esde_appdata(home, environ)
-    launch = resolve_launch(home, environ.get("PATH", ""), None)
+    launch = resolve_launch(home, environ.get("PATH", ""), read_find_rules(appdata, home))
     core_dir = launched_core_dir(launch, retroarch.cores, candidate.core_sha256)
     core_path = retroarch.cores / CORE_NAME
     systems_path = appdata / "custom_systems" / "es_systems.xml"
@@ -416,7 +531,8 @@ def verify_installed(plan):
     for change in plan.changes:
         if file_digest(change.target) != digest(change.data):
             raise Refusal(f"written file does not read back: {change.target}")
-    launch = resolve_launch(plan.home, plan.environ.get("PATH", ""), None)
+    launch = resolve_launch(plan.home, plan.environ.get("PATH", ""),
+                            read_find_rules(plan.appdata, plan.home))
     cores = read_retroarch_config(plan.home).cores
     directory = launched_core_dir(launch, cores, plan.candidate.core_sha256)
     if file_digest(directory / CORE_NAME) != plan.candidate.core_sha256:
