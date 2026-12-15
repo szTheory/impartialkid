@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import stat
 import subprocess
 import sys
@@ -145,7 +146,8 @@ def make_candidate(tmp, *, core=CORE_BYTES, manifest_core=None, manifest_edit=No
     return path, sha256(path.read_bytes())
 
 
-def run_tool(home, argv, *, path_dirs=(), environ=None, euid=1000, system_exports=None):
+def run_tool(home, argv, *, path_dirs=(), environ=None, euid=1000, system_exports=None,
+             production_identities=False):
     """Run main() against a generated home with every host lookup redirected."""
     with tempfile.TemporaryDirectory() as scratch:
         empty = pathlib.Path(scratch) / "empty"
@@ -159,8 +161,9 @@ def run_tool(home, argv, *, path_dirs=(), environ=None, euid=1000, system_export
         with mock.patch.dict(os.environ, patched), \
                 mock.patch.object(tool, "SYSTEM_FLATPAK_EXPORTS",
                                   pathlib.Path(system_exports or empty), create=True), \
-                mock.patch.object(tool, "FIRMWARE_CRC32", tuple(
-                    zlib.crc32(data) for data in FIRMWARE.values()), create=True), \
+                (contextlib.nullcontext() if production_identities else
+                 mock.patch.object(tool, "FIRMWARE_CRC32", tuple(
+                     zlib.crc32(data) for data in FIRMWARE.values()), create=True)), \
                 mock.patch.object(os, "geteuid", return_value=euid), \
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             if "ESDE_APPDATA_DIR" not in (environ or {}):
@@ -539,6 +542,78 @@ class DiscoveryRefusalTests(RefusalSandbox):
     def test_library_name_matches_the_core(self):
         source = (ROOT / "src/host/libretro/core.c").read_text(encoding="utf-8")
         self.assertIn(f'"{tool.CORE_LIBRARY_NAME}", "', source)
+
+
+class FirmwareTests(RefusalSandbox):
+    SLOTS = (("PSU 1 sl31253.rom", "sl31253.rom"), ("PSU 2 sl31254.rom", "sl31254.rom"))
+    DAMAGE = (
+        ("missing", None, " is missing from the system directory"),
+        ("short", b"\x00" * 1023, " is shorter than 1024 bytes"),
+        ("long", b"\x00" * 1025, " has extra bytes"),
+        ("wrong", b"\x01" * 1024,
+         " identity mismatch; provide the documented 1 KiB firmware"),
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.archive, self.digest = make_candidate(self.tmp)
+        self.argv = [self.archive, "--sha256", self.digest]
+
+    def damage(self, name, data):
+        path = self.home / SYSTEM / name
+        path.unlink()
+        if data == "directory":
+            path.mkdir()
+        elif data is not None:
+            path.write_bytes(data)
+
+    def test_bad_firmware_refuses_with_nothing_written(self):
+        cases = list(self.DAMAGE) + [
+            ("directory", "directory", " could not be read")]
+        for slot, name in self.SLOTS:
+            for label, data, problem in cases:
+                with self.subTest(slot=slot, case=label):
+                    self.damage(name, data)
+                    self.assert_refused(slot + problem, self.argv)
+                    self.damage(name, FIRMWARE[name])
+
+    def test_both_problems_are_reported_in_one_run(self):
+        self.damage("sl31253.rom", None)
+        self.damage("sl31254.rom", b"\x00" * 1023)
+        before = snapshot(self.home)
+        code, output = run_tool(self.home, self.argv)
+        self.assertEqual(code, 1, output)
+        self.assertIn("PSU 1 sl31253.rom is missing from the system directory", output)
+        self.assertIn("PSU 2 sl31254.rom is shorter than 1024 bytes", output)
+        self.assertIn(str(self.home / SYSTEM), output)
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_corrected_pair_installs_on_the_same_tree(self):
+        self.damage("sl31253.rom", None)
+        self.assert_refused("PSU 1 sl31253.rom is missing", self.argv)
+        put(self.home, SYSTEM + "/sl31253.rom", FIRMWARE["sl31253.rom"])
+        code, output = run_tool(self.home, self.argv)
+        self.assertEqual(code, 0, output)
+        self.assertTrue((self.home / CORE).is_file())
+
+    def test_firmware_is_never_written(self):
+        run_tool(self.home, self.argv)
+        for name, data in FIRMWARE.items():
+            self.assertEqual((self.home / SYSTEM / name).read_bytes(), data)
+
+    def test_unpatched_tool_rejects_generated_patterns(self):
+        self.assert_refused("identity mismatch", self.argv, production_identities=True)
+
+    def test_identities_match_the_core(self):
+        header = (ROOT / "src/host/libretro/channel_f_media.h").read_text(encoding="utf-8")
+        match = re.search(r"production\[2\]\s*=\s*\{\s*UINT32_C\((0x[0-9a-fA-F]+)\)"
+                          r",\s*UINT32_C\((0x[0-9a-fA-F]+)\)", header)
+        self.assertIsNotNone(match)
+        self.assertEqual(tool.FIRMWARE_CRC32, tuple(int(value, 16) for value in match.groups()))
+        source = (ROOT / "src/host/libretro/core.c").read_text(encoding="utf-8")
+        for slot, name in self.SLOTS:
+            self.assertIn(f'"{slot}"', source)
+        self.assertEqual(tool.FIRMWARE_NAMES, tuple(name for _, name in self.SLOTS))
 
 
 if __name__ == "__main__":
