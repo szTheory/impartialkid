@@ -89,6 +89,7 @@ channel_f_no_content
 production_media_refusal
 staged_diagnostic
 setup_steam_deck
+promote_rehearsal
 libfuturo_source
 libfuturo_relocated
 libfuturo_content_contract'
@@ -117,7 +118,7 @@ printf 'Build: %s s\n' "$(elapsed "$started")"
 
 started=$(date +%s)
 ctest --test-dir "$build_dir" --output-on-failure --no-tests=error --timeout 180 \
-    -R '^channel_f_f8$|^channel_f_devices$|^f8_reset_cart$|^diagnostic_devices$|^diagnostic_replay$|^machine_rule_negative_control$|^libretro_abi$|^channel_f_no_content$|^production_media_refusal$|^staged_diagnostic$|^setup_steam_deck$|^libfuturo_source$|^libfuturo_relocated$|^libfuturo_content_contract$'
+    -R '^channel_f_f8$|^channel_f_devices$|^f8_reset_cart$|^diagnostic_devices$|^diagnostic_replay$|^machine_rule_negative_control$|^libretro_abi$|^channel_f_no_content$|^production_media_refusal$|^staged_diagnostic$|^setup_steam_deck$|^promote_rehearsal$|^libfuturo_source$|^libfuturo_relocated$|^libfuturo_content_contract$'
 printf 'CTest: %s s\n' "$(elapsed "$started")"
 if [ -f "$build_dir/tests/staged-diagnostic-evidence.txt" ]; then
     printf '%s\n' 'Staged diagnostic evidence:'
