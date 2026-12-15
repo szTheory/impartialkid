@@ -12,6 +12,9 @@ import json
 import os
 import re
 import stat
+import contextlib
+import hashlib
+import io
 import sys
 import tempfile
 import unittest
@@ -120,6 +123,401 @@ class NativeInputTests(unittest.TestCase):
         report, frames = TRACE.trace(Path(CORE), [PSU1, PSU2, CART], 3, None)
         self.assertEqual(len(frames), 3)
         self.assertEqual(report["frames"], 3)
+
+
+CHECK = load_tool("check-retail-boot.py", "check_retail_boot_under_test")
+HEADER = ROOT / "src" / "host" / "libretro" / "channel_f_media.h"
+
+GEN_FIRMWARE = (("PSU 1", "sl31253.rom", 1024, zlib.crc32(PSU1)),
+                ("PSU 2", "sl31254.rom", 1024, zlib.crc32(PSU2)))
+GEN_PRESS_FRAME = 4
+GEN_BOUNDS = {
+    "frames": FRAMES, "max_first_cart_fetch_frame": 1, "first_cart_fetch_address": 0x0802,
+    "max_first_mixed_frame": 1, "press": RIGHT_HAND, "press_frame": GEN_PRESS_FRAME,
+    "press_hold": 3, "max_response_frames": 2, "response_required": True,
+}
+GEN_CARTS = {
+    name: PROGRAM.ljust(size, pad)
+    for name, size, pad in (("videocart-1", 2048, b"\x2b"), ("video-whizball", 3072, b"\x2c"),
+                            ("pro-football", 4096, b"\x2d"))
+}
+
+
+def generated_titles():
+    return {
+        name: {"label": name.title(), "file": f"{name}.bin", "size": len(data),
+               "crc": zlib.crc32(data), "bounds": dict(GEN_BOUNDS)}
+        for name, data in GEN_CARTS.items()
+    }
+
+
+def forge_crc(prefix, target):
+    """Return prefix plus four bytes whose CRC-32 is target (GF(2) solve)."""
+    def crc_of(word):
+        return zlib.crc32(prefix + word.to_bytes(4, "little"))
+    base = crc_of(0)
+    columns = [crc_of(1 << bit) ^ base for bit in range(32)]
+    basis = {}
+    for bit, column in enumerate(columns):
+        mask = 1 << bit
+        while column:
+            top = column.bit_length() - 1
+            if top not in basis:
+                basis[top] = (column, mask)
+                break
+            other, other_mask = basis[top]
+            column ^= other
+            mask ^= other_mask
+    want, word = target ^ base, 0
+    while want:
+        top = want.bit_length() - 1
+        column, mask = basis[top]
+        want ^= column
+        word ^= mask
+    forged = prefix + word.to_bytes(4, "little")
+    assert zlib.crc32(forged) == target
+    return forged
+
+
+class Workspace:
+    """A temporary checkout root with generated media, patched into the tool."""
+
+    def __init__(self, test, core=None):
+        self.temp = tempfile.TemporaryDirectory(prefix="retail-boot-test-")
+        test.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.media = self.root / ".local" / "media"
+        self.reports = self.root / ".local" / "reports"
+        (self.media / "system").mkdir(parents=True)
+        (self.media / "carts").mkdir()
+        (self.media / "system" / "sl31253.rom").write_bytes(PSU1)
+        (self.media / "system" / "sl31254.rom").write_bytes(PSU2)
+        self.titles = generated_titles()
+        for name, data in GEN_CARTS.items():
+            (self.media / "carts" / f"{name}.bin").write_bytes(data)
+        self.core = Path(core or CORE)
+        self.digest = hashlib.sha256(self.core.read_bytes()).hexdigest()
+        for patch in (mock.patch.object(CHECK, "CHECKOUT_ROOT", self.root),
+                      mock.patch.object(CHECK, "FIRMWARE", GEN_FIRMWARE),
+                      mock.patch.object(CHECK, "TITLES", self.titles)):
+            patch.start()
+            test.addCleanup(patch.stop)
+
+    def run(self, *extra, core=None, digest=None, media=None, report=None, title="all"):
+        argv = ["--core", str(core or self.core), "--sha256", digest or self.digest,
+                "--media", str(media or self.media), "--report", str(report or self.reports),
+                "--title", title, *extra]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = CHECK.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def report_files(self):
+        return sorted(self.reports.glob("report-*.json")) if self.reports.exists() else []
+
+
+class IdentityTests(unittest.TestCase):
+    def test_exact_identity_is_accepted_and_each_fault_refused(self):
+        data = forge_crc(b"identity-sample" * 8, 0x12345678)
+        CHECK.check_identity(data, "Sample", len(data), 0x12345678)
+        flipped = bytes([data[0] ^ 1]) + data[1:]
+        for label, candidate in (("wrong size", data + b"x"), ("flipped byte", flipped),
+                                 ("empty", b"")):
+            with self.subTest(label):
+                with self.assertRaises(CHECK.Refusal) as caught:
+                    CHECK.check_identity(candidate, "Sample", len(data), 0x12345678)
+                self.assertIn("Sample", str(caught.exception))
+
+    def test_core_pin_refuses_one_digit_off_and_has_no_default(self):
+        core = b"core bytes"
+        digest = hashlib.sha256(core).hexdigest()
+        self.assertEqual(CHECK.check_core_pin(core, digest), digest)
+        wrong = digest[:-1] + ("0" if digest[-1] != "0" else "1")
+        with self.assertRaises(CHECK.Refusal):
+            CHECK.check_core_pin(core, wrong)
+        source = (ROOT / "tools" / "check-retail-boot.py").read_text()
+        self.assertIsNone(re.search(r"default=.*[0-9a-f]{64}", source))
+        with self.assertRaises(CHECK.UsageError):
+            CHECK.parse(["--core", "x"])
+
+    def test_production_table_matches_the_public_header(self):
+        header = HEADER.read_text()
+        carts = re.search(r"ik_cf_standard_carts\[\] = \{(.*?)\};", header, re.S).group(1)
+        rows = [(int(size), int(crc, 16)) for size, crc in
+                re.findall(r"\{(\d+)u, UINT32_C\((0x[0-9a-f]+)\)\}", carts)]
+        table = [(row["size"], row["crc"]) for row in CHECK.TITLES.values()]
+        self.assertEqual(table, rows)
+        production = re.search(r"production\[2\] = \{(.*?)\};", header, re.S).group(1)
+        firmware = [int(value, 16) for value in re.findall(r"UINT32_C\((0x[0-9a-f]+)\)", production)]
+        self.assertEqual([crc for _, _, _, crc in CHECK.FIRMWARE], firmware)
+        self.assertEqual([size for _, _, size, _ in CHECK.FIRMWARE], [1024, 1024])
+
+    def test_production_table_accepts_exact_identity_and_refuses_a_flipped_byte(self):
+        for name, title in CHECK.TITLES.items():
+            with self.subTest(name):
+                data = forge_crc(bytes(range(256)) * ((title["size"] - 4) // 256)
+                                 + bytes(range((title["size"] - 4) % 256)), title["crc"])
+                self.assertEqual(len(data), title["size"])
+                CHECK.check_identity(data, title["label"], title["size"], title["crc"])
+                with self.assertRaises(CHECK.Refusal):
+                    CHECK.check_identity(bytes([data[5] ^ 1]).join([data[:5], data[6:]]),
+                                         title["label"], title["size"], title["crc"])
+
+    def test_whizball_row_is_evidence_backed_and_others_are_structural(self):
+        whizball = CHECK.TITLES["video-whizball"]["bounds"]
+        self.assertEqual((whizball["frames"], whizball["max_first_cart_fetch_frame"],
+                          whizball["first_cart_fetch_address"], whizball["max_first_mixed_frame"]),
+                         (300, 1, 0x0802, 293))
+        for name in ("videocart-1", "pro-football"):
+            self.assertIsNone(CHECK.TITLES[name]["bounds"]["first_cart_fetch_address"])
+            self.assertEqual(CHECK.TITLES[name]["bounds"]["frames"], 240)
+        for title in CHECK.TITLES.values():
+            self.assertFalse(title["bounds"]["response_required"])
+
+    def test_module_registration_precedes_execution(self):
+        for path in (ROOT / "tools" / "check-retail-boot.py", Path(__file__)):
+            tree = ast.parse(path.read_text())
+            registered, executed = [], []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and any(
+                        isinstance(t, ast.Subscript) and ast.unparse(t.value) == "sys.modules"
+                        for t in node.targets):
+                    registered.append(node.lineno)
+                if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("exec_module"):
+                    executed.append(node.lineno)
+            self.assertTrue(registered and executed, path.name)
+            self.assertLess(min(registered), min(executed), path.name)
+
+
+class RunThroughTests(unittest.TestCase):
+    def test_pinned_generated_run_passes_with_reports_and_no_media_bytes(self):
+        workspace = Workspace(self)
+        code, out, err = workspace.run()
+        self.assertEqual((code, err), (0, ""), out)
+        files = workspace.report_files()
+        self.assertEqual([f.name for f in files], [f"report-{n}.json" for n in sorted(GEN_CARTS)])
+        for file in files:
+            self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+            document = json.loads(file.read_text())
+            self.assertEqual(document["violations"], [])
+            self.assertEqual(document["core_sha256"], workspace.digest)
+            raw = file.read_bytes()
+            for cart in GEN_CARTS.values():
+                windows = {cart[i:i + 9] for i in range(len(cart) - 8)}
+                self.assertFalse([w for w in windows if w in raw])
+            self.assertNotIn("frame_sha256", file.read_text())
+        self.assertEqual(stat.S_IMODE(workspace.reports.stat().st_mode), 0o700)
+
+    def test_refusals_happen_before_anything_runs(self):
+        cases = {}
+        workspace = Workspace(self)
+
+        def corrupt(path, change):
+            original = path.read_bytes()
+            path.write_bytes(change(original))
+            return lambda: path.write_bytes(original)
+
+        wrong_pin = workspace.digest[:-1] + ("0" if workspace.digest[-1] != "0" else "1")
+        flip = lambda data: data[:10] + bytes([data[10] ^ 1]) + data[11:]
+        system, carts = workspace.media / "system", workspace.media / "carts"
+        with mock.patch.object(CHECK.TRACE, "trace", side_effect=AssertionError("ran")):
+            code, _, err = workspace.run(digest=wrong_pin)
+            cases["pin"] = (code, err)
+            restore = corrupt(system / "sl31253.rom", lambda d: PSU2)
+            restore_b = corrupt(system / "sl31254.rom", lambda d: PSU1)
+            cases["swapped"] = workspace.run()[::2]
+            restore(); restore_b()
+            (system / "sl31254.rom").rename(system / "moved.rom")
+            cases["missing firmware"] = workspace.run()[::2]
+            (system / "moved.rom").rename(system / "sl31254.rom")
+            (carts / "pro-football.bin").rename(carts / "moved.bin")
+            cases["missing cart"] = workspace.run()[::2]
+            (carts / "moved.bin").rename(carts / "pro-football.bin")
+            restore = corrupt(carts / "videocart-1.bin", lambda d: d + b"x")
+            cases["wrong size"] = workspace.run()[::2]
+            restore()
+            restore = corrupt(carts / "videocart-1.bin", flip)
+            cases["flipped byte"] = workspace.run()[::2]
+            restore()
+        # A single title needs only its own cartridge.
+        (carts / "pro-football.bin").unlink()
+        self.assertEqual(workspace.run(title="video-whizball")[0], 0)
+        for name in ("pin", "swapped", "missing firmware", "missing cart", "wrong size",
+                     "flipped byte"):
+            with self.subTest(name):
+                code, err = cases[name]
+                self.assertEqual(code, 1)
+                self.assertTrue(err.startswith("refused: "), err)
+        self.assertIn("swapped", cases["swapped"][1])
+        self.assertIn("sl31254.rom", cases["missing firmware"][1])
+        self.assertIn("pro-football.bin", cases["missing cart"][1])
+        self.assertIn("videocart-1.bin", cases["wrong size"][1])
+        self.assertIn("CRC-32", cases["flipped byte"][1])
+        self.assertEqual([f.name for f in workspace.report_files()], ["report-video-whizball.json"])
+
+    def test_unloadable_core_is_a_named_refusal_without_a_report(self):
+        workspace = Workspace(self)
+        junk = workspace.root / ".local" / "junk.so"
+        junk.write_bytes(b"not a native library")
+        code, _, err = workspace.run(core=junk, digest=hashlib.sha256(junk.read_bytes()).hexdigest())
+        self.assertEqual(code, 1)
+        self.assertIn("Linux x86-64", err)
+        self.assertEqual(workspace.report_files(), [])
+
+    def test_usage_errors_exit_two(self):
+        workspace = Workspace(self)
+        outside = workspace.root / "elsewhere"
+        base = ["--core", str(workspace.core), "--sha256", workspace.digest]
+        cases = {
+            "missing core": ["--sha256", workspace.digest],
+            "missing digest": ["--core", str(workspace.core)],
+            "short digest": ["--core", str(workspace.core), "--sha256", "abc"],
+            "uppercase digest": ["--core", str(workspace.core), "--sha256", workspace.digest.upper()],
+            "unknown title": base + ["--title", "nope"],
+            "frames too low": base + ["--observe", "--frames", "0"],
+            "frames too high": base + ["--observe", "--frames", "601"],
+            "frames without observe": base + ["--frames", "5"],
+            "report outside": base + ["--report", str(outside)],
+            "report traversal": base + ["--report", str(workspace.root / ".local" / ".." / "x")],
+        }
+        for name, argv in cases.items():
+            with self.subTest(name), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(CHECK.main(argv), 2)
+        self.assertFalse(outside.exists())
+
+    def test_report_directory_refuses_symbolic_links(self):
+        workspace = Workspace(self)
+        target = workspace.root / "target"
+        target.mkdir()
+        link = workspace.root / ".local" / "link"
+        link.symlink_to(target)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(workspace.run(report=link / "out")[0], 2)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_core_change_during_the_run_is_refused_without_a_report(self):
+        workspace = Workspace(self)
+        original = CHECK.TRACE.trace
+
+        def changed(*args, **kwargs):
+            report, frames = original(*args, **kwargs)
+            return {**report, "core_sha256": "0" * 64}, frames
+        with mock.patch.object(CHECK.TRACE, "trace", changed):
+            code, _, err = workspace.run(title="videocart-1")
+        self.assertEqual(code, 1)
+        self.assertIn("core changed", err)
+        self.assertEqual(workspace.report_files(), [])
+
+    def test_repeat_launch_difference_is_a_violation(self):
+        workspace = Workspace(self)
+        original = CHECK.TRACE.trace
+        calls = []
+
+        def unstable(*args, **kwargs):
+            report, frames = original(*args, **kwargs)
+            calls.append(1)
+            if len(calls) == 2:
+                frames = frames[:-1] + [(1, 1, "different")]
+            return report, frames
+        with mock.patch.object(CHECK.TRACE, "trace", unstable):
+            code, _, err = workspace.run(title="videocart-1")
+        self.assertEqual(code, 1)
+        self.assertIn("repeat launch", err)
+
+    def test_input_response_is_measured_and_delivery_off_violates_the_bound(self):
+        workspace = Workspace(self)
+        code, _, _ = workspace.run(title="videocart-1")
+        self.assertEqual(code, 0)
+        measured = json.loads(workspace.report_files()[0].read_text())["measured"]
+        self.assertEqual((measured["response_frame"], measured["response_frames"]),
+                         (GEN_PRESS_FRAME, 0))
+        original = CHECK.TRACE.trace
+        with mock.patch.object(
+                CHECK.TRACE, "trace",
+                lambda core, images, frames, capture, **kw: original(core, images, frames, capture)):
+            code, _, err = workspace.run(title="videocart-1")
+        self.assertEqual(code, 1)
+        self.assertIn("input response", err)
+
+    def test_observe_records_measurements_without_asserting(self):
+        workspace = Workspace(self)
+        for title in workspace.titles.values():
+            title["bounds"].update(max_first_mixed_frame=0, max_response_frames=-1)
+        code, out, err = workspace.run("--observe", "--frames", "8", title="pro-football")
+        self.assertEqual((code, err), (0, ""), out)
+        document = json.loads(workspace.report_files()[0].read_text())
+        self.assertEqual(document["mode"], "observe")
+        self.assertEqual(document["violations"], [])
+        self.assertEqual(document["measured"]["frames_completed"], 8)
+        for key in ("first_cart_fetch_frame", "first_mixed_frame", "response_frame"):
+            self.assertIn(key, document["measured"])
+        self.assertNotIn("sha256\": \"", json.dumps(document["measured"]))
+        code, _, _ = workspace.run(title="pro-football")
+        self.assertEqual(code, 1)
+
+
+class BoundsTests(unittest.TestCase):
+    @staticmethod
+    def at_limit(bounds, size):
+        address = bounds["first_cart_fetch_address"]
+        observed = {
+            "frames_completed": bounds["frames"], "stop_reason": "frame",
+            "first_cart_fetch_frame": bounds["max_first_cart_fetch_frame"],
+            "first_cart_fetch_address": address if address is not None else CHECK.CART_BASE,
+            "first_mixed_frame": bounds["max_first_mixed_frame"], "repeat_equal": True,
+            "response_frames": bounds["max_response_frames"],
+        }
+        return observed, {**bounds, "cart_size": size, "response_required": True}
+
+    def test_limits_hold_and_each_tightened_bound_reports_exactly_itself(self):
+        for name, title in CHECK.TITLES.items():
+            observed, bounds = self.at_limit(title["bounds"], title["size"])
+            self.assertEqual(CHECK.evaluate(observed, bounds), [], name)
+            tightened = {
+                "frames completed": ("frames", -1),
+                "first cart fetch frame": ("max_first_cart_fetch_frame", -1),
+                "first mixed frame": ("max_first_mixed_frame", -1),
+                "input response": ("max_response_frames", -1),
+            }
+            if bounds["first_cart_fetch_address"] is not None:
+                tightened["first cart fetch address"] = ("first_cart_fetch_address", 1)
+            for expected, (key, delta) in tightened.items():
+                with self.subTest(f"{name} {expected}"):
+                    found = CHECK.evaluate(observed, {**bounds, key: bounds[key] + delta})
+                    self.assertEqual(len(found), 1, found)
+                    self.assertIn(expected, found[0])
+
+    def test_cart_window_stop_reason_and_repeat_bounds(self):
+        for name, title in CHECK.TITLES.items():
+            bounds = {**title["bounds"], "cart_size": title["size"], "response_required": False,
+                      "first_cart_fetch_address": None}
+            last = CHECK.CART_BASE + title["size"] - 1
+            observed, _ = self.at_limit(title["bounds"], title["size"])
+            observed["first_cart_fetch_address"] = last
+            self.assertEqual(CHECK.evaluate(observed, bounds), [], name)
+            tight = CHECK.evaluate(observed, {**bounds, "cart_size": title["size"] - 1})
+            self.assertEqual(len(tight), 1)
+            self.assertIn("cart window", tight[0])
+            low = CHECK.evaluate({**observed, "first_cart_fetch_address": CHECK.CART_BASE - 1}, bounds)
+            self.assertEqual(len(low), 1)
+            for key, value, expected in (("stop_reason", "budget", "stop reason"),
+                                         ("repeat_equal", False, "repeat launch")):
+                found = CHECK.evaluate({**observed, key: value}, bounds)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(expected, found[0])
+
+    def test_missing_observations_are_violations_and_missing_response_is_tolerated_when_optional(self):
+        title = CHECK.TITLES["video-whizball"]
+        observed, bounds = self.at_limit(title["bounds"], title["size"])
+        missing = {**observed, "first_cart_fetch_frame": None, "first_cart_fetch_address": None,
+                   "first_mixed_frame": None, "response_frames": None}
+        found = CHECK.evaluate(missing, bounds)
+        self.assertEqual(len(found), 3, found)
+        optional = CHECK.evaluate(missing, {**bounds, "response_required": False})
+        self.assertEqual(len(optional), 2, optional)
+        self.assertFalse([v for v in optional if "input response" in v])
+        far = {**observed, "response_frames": 10 ** 6}
+        self.assertEqual(CHECK.evaluate(far, {**bounds, "response_required": False}), [])
 
 
 def main():
