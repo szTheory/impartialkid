@@ -2,8 +2,8 @@
 
 This guide uses the single archive produced and smoke-tested by the
 Public history workflow. The archive contains the production libretro core,
-license notices, public setup documentation, a local ES-DE template and a
-provenance manifest. It contains no firmware, games, generated test module or
+license notices, public setup documentation, a local ES-DE template, the
+setup tool and a provenance manifest. It contains no firmware, games, generated test module or
 test fixtures.
 
 The CI candidate is built on Ubuntu 22.04 x86_64. Its ELF architecture,
@@ -42,42 +42,67 @@ runner distribution and architecture, compiler, CMake, glibc, and core digest.
 Keep the archive with the test notes if you need to reproduce the exact host
 run later.
 
-## Install RetroArch files
+## Install with the setup tool
 
-Use the core directory and system directory belonging to the installed
-RetroArch variant. On Steam Deck, those locations differ across standalone,
-Flatpak and EmuDeck setups. Confirm them from that installation before copying
-files.
+Start RetroArch (Flatpak) and ES-DE once so both create their folders, then
+quit both before running setup.
 
-    if [ -z "$RETROARCH_CORE_DIR" ]; then
-      printf '%s\n' 'Set RETROARCH_CORE_DIR to the installed RetroArch cores directory.' >&2
-      exit 2
-    fi
-    if [ -z "$RETROARCH_SYSTEM_DIR" ]; then
-      printf '%s\n' 'Set RETROARCH_SYSTEM_DIR to the installed RetroArch system directory.' >&2
-      exit 2
-    fi
-    mkdir -p "$RETROARCH_CORE_DIR" "$RETROARCH_SYSTEM_DIR"
-    cp -n -- "$CORE" "$RETROARCH_CORE_DIR/impartialkid_libretro.so"
-    sha256sum "$RETROARCH_CORE_DIR/impartialkid_libretro.so"
+Firmware is your own step. Place `sl31253.rom` and `sl31254.rom` in the
+RetroArch system directory, keeping the files outside the project checkout:
 
-Compare this installed digest with the candidate core digest before testing.
-If a different core already occupies that filename, back it up and install
-the candidate, then check the digest again.
-
-Place your own NTSC PSU files in the RetroArch system directory using the
-published names. Keep those files outside the project checkout:
-
+    SYSTEM_DIR="$HOME/.var/app/org.libretro.RetroArch/config/retroarch/system"
+    mkdir -p "$SYSTEM_DIR"
     if [ -z "$OWNED_PSU1" ] || [ -z "$OWNED_PSU2" ]; then
       printf '%s\n' 'Set OWNED_PSU1 and OWNED_PSU2 to your own firmware files.' >&2
       exit 2
     fi
-    cp -n -- "$OWNED_PSU1" "$RETROARCH_SYSTEM_DIR/sl31253.rom"
-    cp -n -- "$OWNED_PSU2" "$RETROARCH_SYSTEM_DIR/sl31254.rom"
+    cp -n -- "$OWNED_PSU1" "$SYSTEM_DIR/sl31253.rom"
+    cp -n -- "$OWNED_PSU2" "$SYSTEM_DIR/sl31254.rom"
 
-The frontend checks the 1 KiB length and documented identity of each file.
-Firmware is not bundled. If a destination already exists, compare it with the
-intended file before replacing it.
+Setup only reads the firmware and checks the 1 KiB length and documented
+identity of each file. It never writes them. Fix whatever it reports and run it
+again. If a destination already exists, compare it with the intended file
+before replacing it.
+
+Run the tool from the extracted archive, passing the downloaded `.tar.gz` and
+the archive SHA-256 from the verifier summary:
+
+    python3 "$ROOT/tools/setup-steam-deck.py" "$ARCHIVE" --sha256 "$EXPECTED_ARCHIVE_SHA256"
+
+From a source checkout the same script is `tools/setup-steam-deck.py`. Keep the
+archive under its original file name. If the browser delivered a zip, pass the
+inner `.tar.gz`. The tool verifies the archive and manifest, then prints the
+installed core digest, the files it wrote and the launch command.
+
+Setup writes two files: the core in the Flatpak RetroArch cores directory and
+`custom_systems/es_systems.xml` in the ES-DE application directory. It never
+changes `retroarch.cfg`, gamelists, firmware, saves or states. The custom
+entry hides the bundled Channel F emulator choices, so ES-DE offers only this
+core for Channel F.
+
+Setup stops without changing anything when a different core already occupies
+the filename or a different Channel F entry already exists. `--replace` backs
+up the original and replaces it. An extra command in a replaced entry is
+removed and kept only in the backup. Whenever setup edits an existing
+`es_systems.xml`, with or without `--replace`, it keeps the original and
+prints the backup path. A core of the same name that shadows the Flatpak
+directory elsewhere must be moved by you.
+
+If a run is interrupted or fails midway, the next run restores the original
+files first, or run `python3 "$ROOT/tools/setup-steam-deck.py" --recover`.
+Setup keeps its journal and backups in `~/.local/state/impartialkid-setup`.
+Exit codes: 0 done, 1 refused or failed with everything restored, 2 usage, 3
+recovery incomplete. For 3, copy the printed backup over the printed target,
+then run `--recover` again.
+
+ES-DE reads `ESDE_APPDATA_DIR` when it is set. Compare the application
+directory and launch command that setup prints with ES-DE's `es_log.txt`,
+since Gaming Mode may see a different PATH. Cartridge names with spaces work.
+Names containing a double quote, dollar sign or backtick are not supported by
+the command.
+
+Live Steam Deck behavior of the setup tool has not been checked yet. Only
+generated test trees and archives have exercised it.
 
 In RetroArch, load the verified Impartialkid core and choose Start Core to
 exercise the firmware-only route. To test a supported cartridge, use Load
@@ -85,27 +110,6 @@ Content and select an owned, supported raw ROM-only image with a .bin, .rom or
 .chf extension. Do not use an archive or a dummy cartridge to test firmware
 startup. A failed firmware or cartridge load should show a fixed refusal and
 leave the active session available for retry.
-
-## Add the ES-DE Channel F entry
-
-First record the ES-DE version, installation type and custom-systems directory.
-For standard Linux installs the documented directory is
-~/ES-DE/custom_systems/es_systems.xml; packaged and EmuDeck variants can use
-another home directory. Check the selected install before copying the template.
-
-The included docs/es-de-channelf.xml contains one Channel F entry. If there
-is no local custom systems file, copy the template without overwriting an
-existing file:
-
-    mkdir -p "$HOME/ES-DE/custom_systems"
-    cp -n -- "$ROOT/docs/es-de-channelf.xml" "$HOME/ES-DE/custom_systems/es_systems.xml"
-
-If a custom systems file already exists, keep its other entries. Merge only
-the template's single channelf system entry into its existing systemList. If
-a channelf override already exists, update that entry while leaving the other
-entries intact. Do not add loadExclusive; ES-DE should continue to load its
-bundled systems. Confirm the install's %EMULATOR_RETROARCH% and
-%CORE_RETROARCH% lookup resolves to RetroArch and the verified core directory.
 
 The command has one raw cartridge argument enclosed in quotes. ES-DE supplies
 the selected path through %ROMRAW%, so a filename such as Supported Cart.bin
