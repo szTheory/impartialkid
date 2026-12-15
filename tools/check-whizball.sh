@@ -8,9 +8,10 @@ sha256=4c16b45b7aea873e887bf765eb0017d4a2c566e6581025dfcd86786c59e9e0c9
 media="$root/.local/deck-retail-comparison"
 reference=""
 container=false
+reports=""
 
 usage() {
-    printf '%s\n' "Usage: $0 [--core FILE --sha256 DIGEST] [--media DIR] [--reference FILE] [--container]"
+    printf '%s\n' "Usage: $0 [--core FILE --sha256 DIGEST] [--media DIR] [--reference FILE] [--container] [--reports DIR]"
 }
 
 while (( $# )); do
@@ -19,6 +20,7 @@ while (( $# )); do
         --sha256) sha256=${2:?Missing core digest}; shift ;;
         --media) media=${2:?Missing media directory}; shift ;;
         --reference) reference=${2:?Missing reference core}; shift ;;
+        --reports) reports=${2:?Missing reports directory}; shift ;;
         --container) container=true ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
@@ -36,7 +38,7 @@ done
 
 runner="$root/tools/whizball-retroarch.py"
 umask 077
-reports="$root/.local/retail-boot/whizball-checks"
+reports=${reports:-"$root/.local/retail-boot/whizball-checks"}
 mkdir -p "$reports"
 run=$(mktemp -d "$reports/run.XXXXXXXX")
 printf 'Private report: %s\n' "$run"
