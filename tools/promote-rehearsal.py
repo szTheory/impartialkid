@@ -13,6 +13,7 @@ candidate archive.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime
 import hashlib
 import importlib.util
@@ -26,6 +27,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import urllib.parse
 import zipfile
 import zlib
 from dataclasses import dataclass
@@ -161,11 +163,46 @@ def attempt_endpoint(repo, run_id, attempt):
     return f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}"
 
 
+def jobs_endpoint(repo, run_id, attempt):
+    return attempt_endpoint(repo, run_id, attempt) + "/jobs?per_page=100"
+
+
 def read_facts(repo, expected):
     return {
         "artifact": get_json(artifact_endpoint(repo, expected.artifact_id)),
         "attempt": get_json(attempt_endpoint(repo, expected.run_id, expected.run_attempt)),
+        "jobs": get_json(jobs_endpoint(repo, expected.run_id, expected.run_attempt)),
     }
+
+
+COMMIT_SHAPE = re.compile(r"[0-9a-f]{40}")
+TAG_DEPTH = 5
+
+
+def resolve_tag(repo, value):
+    """A 40-digit commit is used as given; a tag name is resolved through the remote only."""
+    if COMMIT_SHAPE.fullmatch(value):
+        return value
+    quoted = urllib.parse.quote(value, safe="/")
+    try:
+        reply = get_json(f"repos/{repo}/git/ref/tags/{quoted}")
+    except Refusal as error:
+        raise Refusal("tag-resolve", f"no tag named {value!r} could be read ({error.message}); "
+                      "to rehearse a tag that does not exist yet, pass the intended target commit")
+    for _ in range(TAG_DEPTH + 1):
+        target = reply.get("object")
+        if not isinstance(target, dict) or not isinstance(target.get("sha"), str):
+            raise Refusal("tag-resolve", f"the tag {value!r} has no target object")
+        sha = target["sha"]
+        if not COMMIT_SHAPE.fullmatch(sha):
+            raise Refusal("tag-resolve", f"the tag {value!r} points at a malformed object id")
+        if target.get("type") == "commit":
+            return sha
+        if target.get("type") != "tag":
+            raise Refusal("tag-resolve", f"the tag {value!r} points at a {target.get('type')!r}, "
+                          "not a commit")
+        reply = get_json(f"repos/{repo}/git/tags/{sha}")
+    raise Refusal("tag-resolve", f"the tag {value!r} is nested deeper than {TAG_DEPTH} levels")
 
 
 def download_zip(repo, expected, limit):
@@ -191,37 +228,126 @@ def _same(check, what, actual, wanted):
         raise Refusal(check, f"{what} is {actual!r}, expected {wanted!r}")
 
 
+def _need(built, *keys):
+    """The values an earlier check produced, or None when it did not run."""
+    if any(key not in built for key in keys):
+        return None
+    return tuple(built[key] for key in keys)
+
+
+def _lower(value):
+    return value.lower() if isinstance(value, str) else value
+
+
 def check_artifact_id(expected, facts, zip_bytes, built, setup):
     _same("artifact-id", "the artifact record id", ident(facts["artifact"].get("id")),
           str(expected.artifact_id))
 
 
+def check_artifact_state(expected, facts, zip_bytes, built, setup):
+    artifact = facts["artifact"]
+    if artifact.get("expired") is not False:
+        raise Refusal("artifact-state", "the artifact is expired or its state is unknown")
+    recorded = artifact.get("digest")
+    if not (isinstance(recorded, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", recorded)):
+        raise Refusal("artifact-state", "the artifact record has no sha256 digest")
+    size = artifact.get("size_in_bytes")
+    bound = setup.ARCHIVE_LIMIT + CONTAINER_SLACK
+    if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= bound:
+        raise Refusal("artifact-state", f"the artifact size {size!r} is outside 1..{bound}")
+
+
+def check_artifact_run(expected, facts, zip_bytes, built, setup):
+    run = facts["artifact"].get("workflow_run")
+    if not isinstance(run, dict):
+        raise Refusal("artifact-run", "the artifact record names no workflow run")
+    _same("artifact-run", "the artifact's workflow run", ident(run.get("id")), str(expected.run_id))
+    _same("artifact-run", "the run record id", ident(facts["attempt"].get("id")),
+          str(expected.run_id))
+    origin, head = run.get("repository_id"), run.get("head_repository_id")
+    if origin is None or origin != head:
+        raise Refusal("artifact-run", "the artifact was not built from this repository")
+
+
+def check_artifact_head(expected, facts, zip_bytes, built, setup):
+    run = facts["artifact"].get("workflow_run")
+    _same("artifact-head", "the artifact's head commit", _lower(run.get("head_sha")),
+          _lower(facts["attempt"].get("head_sha")))
+
+
+def check_run_attempt(expected, facts, zip_bytes, built, setup):
+    _same("run-attempt", "the run attempt", ident(facts["attempt"].get("run_attempt")),
+          str(expected.run_attempt))
+
+
+def check_run_conclusion(expected, facts, zip_bytes, built, setup):
+    attempt = facts["attempt"]
+    _same("run-conclusion", "the run status", attempt.get("status"), "completed")
+    _same("run-conclusion", "the run conclusion", attempt.get("conclusion"), "success")
+    _same("run-conclusion", "the run event", attempt.get("event"), "push")
+
+
+JOB_NAMES = ("linux-candidate", "verify-linux-candidate")
+
+
+def check_run_jobs(expected, facts, zip_bytes, built, setup):
+    jobs = facts.get("jobs", {}).get("jobs")
+    if not isinstance(jobs, list):
+        raise Refusal("run-jobs", "the job list of the run is missing")
+    for name in JOB_NAMES:
+        found = [job for job in jobs if isinstance(job, dict) and job.get("name") == name]
+        if len(found) != 1:
+            raise Refusal("run-jobs", f"the run has {len(found)} jobs named {name}, expected 1")
+        _same("run-jobs", f"the conclusion of {name}", found[0].get("conclusion"), "success")
+        _same("run-jobs", f"the attempt of {name}", ident(found[0].get("run_attempt")),
+              str(expected.run_attempt))
+
+
+def check_workflow(expected, facts, zip_bytes, built, setup):
+    _same("workflow", "the workflow path", facts["attempt"].get("path"), WORKFLOW_PATH)
+
+
+def check_download_size(expected, facts, zip_bytes, built, setup):
+    _same("download-size", "the downloaded length", len(zip_bytes),
+          facts["artifact"].get("size_in_bytes"))
+
+
 def check_zip_shape(expected, facts, zip_bytes, built, setup):
+    problem = None
     try:
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as bundle:
             infos = bundle.infolist()
+            if not infos:
+                raise Refusal("zip-shape", "the download holds no members")
             if len(infos) != 1:
-                raise Refusal("zip-shape", f"the download holds {len(infos)} members, expected 1")
+                problem = f"the download holds {len(infos)} members, expected 1"
             info = infos[0]
-            mode = (info.external_attr >> 16) & 0xFFFF
-            kind = stat.S_IFMT(mode)
+            kind = stat.S_IFMT((info.external_attr >> 16) & 0xFFFF)
             if info.is_dir() or (kind and kind != stat.S_IFREG):
-                raise Refusal("zip-shape", "the download member is not a regular file")
-            if info.flag_bits & 1:
-                raise Refusal("zip-shape", "the download member is encrypted")
-            if info.file_size > setup.ARCHIVE_LIMIT:
-                raise Refusal("zip-shape", "the download member exceeds the archive size bound")
-            with bundle.open(info) as source:
-                data = source.read(info.file_size + 1)
-            if len(data) != info.file_size:
-                raise Refusal("zip-shape", "the download member is longer than it declares")
+                problem = problem or "the download member is not a regular file"
+            elif info.flag_bits & 1:
+                problem = problem or "the download member is encrypted"
+            elif info.file_size > setup.ARCHIVE_LIMIT:
+                problem = problem or "the download member exceeds the archive size bound"
+            else:
+                with bundle.open(info) as source:
+                    data = source.read(info.file_size + 1)
+                if len(data) != info.file_size:
+                    problem = problem or "the download member is longer than it declares"
+                else:
+                    built["member_name"] = info.filename
+                    built["archive"] = data
     except Refusal:
         raise
     except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError, RuntimeError,
             OSError, ValueError) as error:
         raise Refusal("zip-shape", f"the download is not a readable ZIP: {error}")
-    built["member_name"] = info.filename
-    built["archive"] = data
+    if problem is None:
+        wanted = f"{facts['artifact'].get('name')}.tar.gz"
+        if info.filename != wanted:
+            problem = f"the download member is named {info.filename!r}, expected {wanted!r}"
+    if problem:
+        raise Refusal("zip-shape", problem)
 
 
 def check_container_digest(expected, facts, zip_bytes, built, setup):
@@ -238,6 +364,8 @@ def check_container_digest(expected, facts, zip_bytes, built, setup):
 
 
 def check_archive_digest(expected, facts, zip_bytes, built, setup):
+    if _need(built, "archive") is None:
+        return
     actual = sha256_hex(built["archive"])
     _same("archive-digest", "the SHA-256 of the archive", actual, expected.archive_sha256)
     built["archive_sha256"] = actual
@@ -247,6 +375,8 @@ DECODE_ERRORS = (tarfile.TarError, OSError, EOFError, zlib.error, ValueError, Re
 
 
 def check_archive_members(expected, facts, zip_bytes, built, setup):
+    if _need(built, "archive") is None:
+        return
     try:
         built["members"] = setup.read_members(built["archive"])
     except setup.Refusal as error:
@@ -256,6 +386,8 @@ def check_archive_members(expected, facts, zip_bytes, built, setup):
 
 
 def check_manifest(expected, facts, zip_bytes, built, setup):
+    if _need(built, "members", "member_name") is None:
+        return
     members = built["members"]
     core_sha256 = sha256_hex(members["lib/impartialkid_libretro.so"])
     try:
@@ -269,19 +401,93 @@ def check_manifest(expected, facts, zip_bytes, built, setup):
 
 
 def check_core_digest(expected, facts, zip_bytes, built, setup):
+    if _need(built, "core_sha256") is None:
+        return
     _same("core-digest", "the SHA-256 of the core", built["core_sha256"], expected.core_sha256)
+
+
+def check_manifest_workflow(expected, facts, zip_bytes, built, setup):
+    if _need(built, "manifest") is None:
+        return
+    _same("manifest-workflow", "the manifest workflow", built["manifest"].get("workflow"),
+          facts["attempt"].get("name"))
+
+
+def check_manifest_commit(expected, facts, zip_bytes, built, setup):
+    if _need(built, "manifest") is None:
+        return
+    _same("manifest-commit", "the manifest source commit",
+          _lower(built["manifest"].get("source_commit")), _lower(facts["attempt"].get("head_sha")))
+
+
+def check_tag_target(expected, facts, zip_bytes, built, setup):
+    if _need(built, "manifest") is None:
+        return
+    _same("tag-target", "the tag target", expected.tag_target,
+          _lower(built["manifest"].get("source_commit")))
+    _same("tag-target", "the tag target", expected.tag_target,
+          _lower(facts["attempt"].get("head_sha")))
+
+
+def check_manifest_run(expected, facts, zip_bytes, built, setup):
+    if _need(built, "manifest") is None:
+        return
+    _same("manifest-run", "the manifest run id", ident(built["manifest"].get("run_id")),
+          str(expected.run_id))
+
+
+def check_manifest_attempt(expected, facts, zip_bytes, built, setup):
+    if _need(built, "manifest") is None:
+        return
+    _same("manifest-attempt", "the manifest run attempt",
+          ident(built["manifest"].get("run_attempt")), str(expected.run_attempt))
+
+
+def check_manifest_artifact(expected, facts, zip_bytes, built, setup):
+    if _need(built, "manifest", "member_name") is None:
+        return
+    manifest = built["manifest"]
+    _same("manifest-artifact", "the manifest artifact name", manifest.get("artifact_name"),
+          facts["artifact"].get("name"))
+    _same("manifest-artifact", "the manifest archive name", manifest.get("archive_name"),
+          built["member_name"])
 
 
 # Each entry: (name, needs_bytes, function). Metadata checks run before the download.
 CHECKS = (
     ("artifact-id", False, check_artifact_id),
+    ("artifact-state", False, check_artifact_state),
+    ("artifact-run", False, check_artifact_run),
+    ("artifact-head", False, check_artifact_head),
+    ("run-attempt", False, check_run_attempt),
+    ("run-conclusion", False, check_run_conclusion),
+    ("run-jobs", False, check_run_jobs),
+    ("workflow", False, check_workflow),
+    ("download-size", True, check_download_size),
     ("zip-shape", True, check_zip_shape),
     ("container-digest", True, check_container_digest),
     ("archive-digest", True, check_archive_digest),
     ("archive-members", True, check_archive_members),
     ("manifest", True, check_manifest),
     ("core-digest", True, check_core_digest),
+    ("manifest-workflow", True, check_manifest_workflow),
+    ("manifest-commit", True, check_manifest_commit),
+    ("tag-target", True, check_tag_target),
+    ("manifest-run", True, check_manifest_run),
+    ("manifest-attempt", True, check_manifest_attempt),
+    ("manifest-artifact", True, check_manifest_artifact),
 )
+
+# Checks that necessarily compare the same values trip together on one changed fact,
+# so a mutation test disables them as a unit. A check in no group is its own group.
+CHECK_GROUPS = {
+    "commit-identity": ("manifest-commit", "tag-target"),
+    "artifact-name": ("zip-shape", "manifest-artifact"),
+}
+
+# Values the real checks must have produced before a record is built.
+REQUIRED_BUILT = ("archive", "member_name", "container_sha256", "archive_sha256", "core_sha256",
+                  "manifest")
 
 
 def build_record(expected, facts, built):
@@ -301,10 +507,10 @@ def build_record(expected, facts, built):
         "head_branch": attempt.get("head_branch"),
         "artifact_id": str(expected.artifact_id),
         "artifact_name": artifact.get("name"),
-        "container_sha256": built["container_sha256"],
-        "archive_name": built["member_name"],
-        "archive_sha256": built["archive_sha256"],
-        "core_sha256": built["core_sha256"],
+        "container_sha256": built.get("container_sha256"),
+        "archive_name": built.get("member_name"),
+        "archive_sha256": built.get("archive_sha256"),
+        "core_sha256": built.get("core_sha256"),
         "tag_input": expected.tag_input or expected.tag_target,
         "tag_target": expected.tag_target,
         "verified_at": None,
@@ -327,6 +533,10 @@ def verify(expected, facts, zip_bytes, setup_tool, checks=None, built=None):
     built = {} if built is None else built
     passed = []
     run_checks(expected, facts, zip_bytes, setup_tool, checks, built, passed, True)
+    if checks is None:
+        missing = [key for key in REQUIRED_BUILT if key not in built]
+        if missing:
+            raise Refusal("internal", f"checks did not produce {', '.join(missing)}")
     record = build_record(expected, facts, built)
     record["checks"] = passed
     return record
@@ -427,9 +637,10 @@ def _repo(value):
 
 
 def _tag_target(value):
-    if re.fullmatch(r"[0-9a-f]{40}", value):
+    if (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", value) and ".." not in value
+            and "//" not in value and not value.endswith(("/", ".lock"))):
         return value
-    raise argparse.ArgumentTypeError("the tag target must be a 40-digit lowercase commit")
+    raise argparse.ArgumentTypeError("the tag target must be a 40-digit commit or a tag name")
 
 
 def parser():
@@ -461,6 +672,7 @@ def main(argv=None):
         setup = load_setup_tool()
         facts = read_facts(repo, expected)
         verify_facts(expected, facts, setup)
+        expected = dataclasses.replace(expected, tag_target=resolve_tag(repo, args.tag_target))
         zip_bytes = download_zip(repo, expected, setup.ARCHIVE_LIMIT + CONTAINER_SLACK)
         built = {}
         record = verify(expected, facts, zip_bytes, setup, built=built)

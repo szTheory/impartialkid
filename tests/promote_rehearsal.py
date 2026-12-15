@@ -120,15 +120,19 @@ def make_zip(member_name, data, *, extra=(), directory=False, encrypted=False):
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as bundle:
         info = zipfile.ZipInfo(member_name)
         info.compress_type = zipfile.ZIP_STORED
-        if encrypted:
-            info.flag_bits |= 1
         if directory:
             bundle.writestr(zipfile.ZipInfo(member_name + "/"), b"")
         else:
             bundle.writestr(info, data)
         for other, body in extra:
             bundle.writestr(zipfile.ZipInfo(other), body)
-    return buffer.getvalue()
+    data = buffer.getvalue()
+    if encrypted:
+        for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            at = data.index(signature) + offset
+            flags = int.from_bytes(data[at:at + 2], "little") | 1
+            data = data[:at] + flags.to_bytes(2, "little") + data[at + 2:]
+    return data
 
 
 def artifact_record(artifact_id, name, zip_bytes, head, run, *, size=None, digest=True):
@@ -154,11 +158,19 @@ def attempt_record(run, attempt, head):
             "head_sha": head, "head_branch": "work", "id": int(run)}
 
 
+def jobs_record(attempt):
+    jobs = [{"name": name, "conclusion": "success", "status": "completed",
+             "run_attempt": int(attempt), "head_sha": HEAD}
+            for name in ("public-build", "private-paths", "linux-candidate",
+                         "verify-linux-candidate")]
+    return {"total_count": len(jobs), "jobs": jobs}
+
+
 class Truth:
     """One consistent set of generated CI facts, with every expectation derived by hashlib."""
 
     def __init__(self, *, candidate=None, zip_edit=None, artifact_edit=None, attempt_edit=None,
-                 tag_input=None):
+                 jobs_edit=None, tag_input=None):
         self.tarball, self.name = make_tarball(**(candidate or {}))
         self.stem = self.name.removesuffix(".tar.gz")
         self.zip = make_zip(self.name, self.tarball)
@@ -166,12 +178,18 @@ class Truth:
             self.zip = zip_edit(self)
         self.artifact = artifact_record(ARTIFACT_ID, self.stem, self.zip, HEAD, RUN_ID)
         self.attempt = attempt_record(RUN_ID, ATTEMPT, HEAD)
+        self.jobs = jobs_record(ATTEMPT)
         if artifact_edit:
             artifact_edit(self.artifact)
         if attempt_edit:
             attempt_edit(self.attempt)
+        if jobs_edit:
+            jobs_edit(self.jobs)
         self.tag_input = tag_input or HEAD
         self.core_sha = sha256(CORE)
+
+    def zip_base(self):
+        return make_zip(self.name, self.tarball)
 
     def flag_values(self):
         return {
@@ -181,8 +199,8 @@ class Truth:
             "container-sha256": sha256(self.zip), "repo": REPO,
         }
 
-    def expected(self):
-        values = self.flag_values()
+    def expected(self, **flags):
+        values = {**self.flag_values(), **flags}
         return tool.Expected(int(values["artifact-id"]), int(values["run-id"]),
                              int(values["run-attempt"]), values["tag-target"],
                              values["archive-sha256"], values["core-sha256"],
@@ -190,13 +208,15 @@ class Truth:
 
     def facts(self):
         return {"artifact": json.loads(json.dumps(self.artifact)),
-                "attempt": json.loads(json.dumps(self.attempt))}
+                "attempt": json.loads(json.dumps(self.attempt)),
+                "jobs": json.loads(json.dumps(self.jobs))}
 
     def routes(self):
         base = f"repos/{REPO}/actions"
         return {
             f"{base}/artifacts/{ARTIFACT_ID}": {"json": self.artifact},
             f"{base}/runs/{RUN_ID}/attempts/{ATTEMPT}": {"json": self.attempt},
+            f"{base}/runs/{RUN_ID}/attempts/{ATTEMPT}/jobs?per_page=100": {"json": self.jobs},
             f"{base}/artifacts/{ARTIFACT_ID}/zip": {"hex": self.zip.hex()},
         }
 
@@ -448,6 +468,362 @@ class SetupToolLoadTests(unittest.TestCase):
     def test_the_test_module_loads_in_a_fresh_interpreter(self):
         done = self.run_fresh(FRESH_TEST_MODULE, pathlib.Path(__file__).resolve())
         self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+
+def patch_declared_size(zip_bytes, size):
+    """Rewrite the uncompressed size in the central directory entry."""
+    at = zip_bytes.rindex(b"PK\x01\x02") + 24
+    return zip_bytes[:at] + size.to_bytes(4, "little") + zip_bytes[at + 4:]
+
+
+def set_key(key, value):
+    def edit(record):
+        record[key] = value
+    return edit
+
+
+def set_run(key, value):
+    def edit(record):
+        record["workflow_run"][key] = value
+    return edit
+
+
+def job_edit(action):
+    def edit(record):
+        jobs = record["jobs"]
+        target = next(job for job in jobs if job["name"] == "linux-candidate")
+        if action == "missing":
+            jobs.remove(target)
+        elif action == "duplicate":
+            jobs.append(dict(target))
+        elif action == "failed":
+            target["conclusion"] = "failure"
+        elif action == "other-attempt":
+            target["run_attempt"] = 1
+    return edit
+
+
+OTHER = "d" * 40
+LIMIT = tool.load_setup_tool().ARCHIVE_LIMIT
+
+
+class Case:
+    def __init__(self, label, unit, truth=None, flags=None):
+        self.label, self.unit, self.truth, self.flags = label, unit, truth or {}, flags or {}
+
+    def build(self):
+        truth = Truth(**self.truth)
+        flags = {key: (value(truth) if callable(value) else value)
+                 for key, value in self.flags.items()}
+        return truth, flags
+
+
+def member_case(label, **candidate):
+    return Case(label, "archive-members", {"candidate": candidate})
+
+
+CASES = [
+    Case("artifact id differs", "artifact-id", {"artifact_edit": set_key("id", 9101)}),
+    Case("artifact expired", "artifact-state", {"artifact_edit": set_key("expired", True)}),
+    Case("digest missing", "artifact-state", {"artifact_edit": set_key("digest", None)}),
+    Case("digest without prefix", "artifact-state",
+         {"artifact_edit": set_key("digest", "f" * 64)}),
+    Case("digest malformed", "artifact-state",
+         {"artifact_edit": set_key("digest", "sha256:abc")}),
+    Case("size zero", "artifact-state", {"artifact_edit": set_key("size_in_bytes", 0)}),
+    Case("size over bound", "artifact-state",
+         {"artifact_edit": set_key("size_in_bytes", LIMIT + 2 * 1024 * 1024)}),
+    Case("artifact run differs", "artifact-run", {"artifact_edit": set_run("id", 7002)}),
+    Case("artifact is from a fork", "artifact-run",
+         {"artifact_edit": set_run("head_repository_id", 12)}),
+    Case("artifact head differs", "artifact-head", {"artifact_edit": set_run("head_sha", OTHER)}),
+    Case("attempt head differs from artifact head", "artifact-head",
+         {"attempt_edit": set_key("head_sha", OTHER)}),
+    Case("attempt number differs", "run-attempt", {"attempt_edit": set_key("run_attempt", 3)}),
+    Case("run not completed", "run-conclusion",
+         {"attempt_edit": set_key("status", "in_progress")}),
+    Case("run failed", "run-conclusion", {"attempt_edit": set_key("conclusion", "failure")}),
+    Case("run event is not push", "run-conclusion",
+         {"attempt_edit": set_key("event", "workflow_dispatch")}),
+    Case("workflow path differs", "workflow",
+         {"attempt_edit": set_key("path", ".github/workflows/other.yml")}),
+    Case("producer job missing", "run-jobs", {"jobs_edit": job_edit("missing")}),
+    Case("producer job duplicated", "run-jobs", {"jobs_edit": job_edit("duplicate")}),
+    Case("producer job failed", "run-jobs", {"jobs_edit": job_edit("failed")}),
+    Case("producer job from another attempt", "run-jobs", {"jobs_edit": job_edit("other-attempt")}),
+    Case("archive digest flag differs", "archive-digest",
+         flags={"archive-sha256": lambda t: flip_hex(sha256(t.tarball))}),
+    Case("core digest flag differs", "core-digest",
+         flags={"core-sha256": lambda t: flip_hex(t.core_sha)}),
+    Case("container digest flag differs", "container-digest",
+         flags={"container-sha256": lambda t: flip_hex(sha256(t.zip))}),
+    Case("recorded container digest differs", "container-digest",
+         {"artifact_edit": lambda record: record.update(
+             digest="sha256:" + flip_hex(record["digest"][7:]))}),
+    Case("downloaded length differs from the record", "download-size",
+         {"artifact_edit": lambda record: record.update(
+             size_in_bytes=record["size_in_bytes"] + 10)}),
+    Case("zip with two members", "artifact-name",
+         {"zip_edit": lambda t: make_zip(t.name, t.tarball, extra=[("more", b"x")])}),
+    Case("zip with a directory member", "artifact-name",
+         {"zip_edit": lambda t: make_zip(t.name, t.tarball, directory=True)}),
+    Case("zip member has the wrong name", "artifact-name",
+         {"zip_edit": lambda t: make_zip("other.tar.gz", t.tarball)}),
+    Case("zip member is encrypted", "artifact-name",
+         {"zip_edit": lambda t: make_zip(t.name, t.tarball, encrypted=True)}),
+    Case("zip member is longer than declared", "artifact-name",
+         {"zip_edit": lambda t: patch_declared_size(t.zip_base(), len(t.tarball) - 1)}),
+    Case("zip member declares an oversize file", "artifact-name",
+         {"zip_edit": lambda t: patch_declared_size(t.zip_base(), LIMIT + 1)}),
+    member_case("extra member", extra_members=[(f"{ARCHIVE_ROOT}/extra", b"x")]),
+    member_case("missing member", replace_members={"LICENSE": None}),
+    member_case("link member", member_types={"LICENSE": tarfile.SYMTYPE}),
+    member_case("pax header", pax={"LICENSE"}),
+    member_case("setuid mode", modes={"LICENSE": 0o4755}),
+    member_case("oversize member", replace_members={"LICENSE": b"x" * (1024 * 1024 + 1)}),
+    member_case("duplicate member", extra_members=[(f"{ARCHIVE_ROOT}/LICENSE", b"x")]),
+    member_case("truncated gzip", truncate=-1500),
+    Case("manifest names another core digest", "manifest",
+         {"candidate": {"manifest_edit": lambda m: m["core"].update(sha256="0" * 64)}}),
+    Case("manifest names another artifact", "manifest",
+         {"candidate": {"manifest_edit": set_key("artifact_name", "elsewhere")}}),
+    Case("manifest workflow differs", "manifest-workflow",
+         {"candidate": {"manifest_edit": set_key("workflow", "Other workflow")}}),
+    Case("manifest source commit differs from the run head", "commit-identity",
+         {"candidate": {"commit": "e" * 12 + "0123456789abcdef0123456789ab"}}),
+    Case("tag target differs", "tag-target", flags={"tag-target": OTHER}),
+    Case("manifest run differs", "manifest-run", {"candidate": {"run": "7002"}}),
+    Case("manifest attempt differs", "manifest-attempt", {"candidate": {"attempt": "3"}}),
+    Case("artifact name differs", "artifact-name",
+         {"artifact_edit": set_key("name", "impartialkid-linux-x86_64-other")}),
+]
+
+
+def refused_check(error_text):
+    match = re.match(r"Refused: ([a-z-]+):", error_text)
+    return match[1] if match else None
+
+
+def unit_members(unit):
+    return tool.CHECK_GROUPS.get(unit, (unit,))
+
+
+def units():
+    grouped = {name for names in tool.CHECK_GROUPS.values() for name in names}
+    return list(tool.CHECK_GROUPS) + [name for name, _, _ in tool.CHECKS if name not in grouped]
+
+
+class RefusalTests(unittest.TestCase):
+    def test_every_case_refuses_by_name_and_changes_nothing(self):
+        for case in CASES:
+            with self.subTest(case.label), Env() as env:
+                truth, flags = case.build()
+                before = snapshot(env.stage_root)
+                code, out, err = env.run(truth, **flags)
+                self.assertEqual(code, 1, (out, err))
+                self.assertIn(refused_check(err), unit_members(case.unit), err)
+                self.assertEqual(snapshot(env.stage_root), before)
+
+    def test_every_case_also_refuses_in_the_pure_verifier(self):
+        setup = tool.load_setup_tool()
+        for case in CASES:
+            with self.subTest(case.label):
+                truth, flags = case.build()
+                with self.assertRaises(tool.Refusal) as caught:
+                    tool.verify(truth.expected(**flags), truth.facts(), truth.zip, setup)
+                self.assertIn(caught.exception.check, unit_members(case.unit))
+
+    def test_usage_errors_exit_two_before_any_gh_call(self):
+        bad = [
+            {"artifact-id": "abc"}, {"artifact-id": "0"}, {"run-id": "0x1"}, {"run-attempt": "0"},
+            {"archive-sha256": "a" * 63}, {"core-sha256": "A" * 64},
+            {"container-sha256": "g" * 64}, {"run-id": None}, {"archive-sha256": None},
+            {"repo": "one/two/three"}, {"repo": "../x"}, {"tag-target": "-bad"},
+            {"tag-target": "a..b"}, {"tag-target": "a b"}, {"tag-target": "x.lock"},
+        ]
+        for overrides in bad:
+            with self.subTest(overrides), Env() as env:
+                truth = Truth()
+                code, out, err = env.run(truth, **overrides)
+                self.assertEqual(code, 2, err)
+                self.assertFalse((env.fixtures / "calls.log").exists())
+                self.assertEqual(list(env.stage_root.iterdir()), [])
+
+
+def tag_route(sha, kind="commit"):
+    return {"json": {"ref": "refs/tags/x", "object": {"type": kind, "sha": sha}}}
+
+
+class TagTests(unittest.TestCase):
+    def rehearse(self, name, routes):
+        truth = Truth(tag_input=name)
+        with Env() as env:
+            before = snapshot(env.stage_root)
+            code, out, err = env.run(truth, edit=lambda table: table.update(routes))
+            return code, err, env, truth, before
+
+    def test_lightweight_tag_resolves_through_the_remote(self):
+        code, err, env, truth, _ = self.rehearse(
+            "v1.0", {f"repos/{REPO}/git/ref/tags/v1.0": tag_route(HEAD)})
+        self.assertEqual((code, err), (0, ""))
+
+    def test_tag_name_is_recorded_beside_the_commit(self):
+        truth = Truth(tag_input="v1.0")
+        with Env() as env:
+            code, _, _ = env.run(truth, edit=lambda t: t.update(
+                {f"repos/{REPO}/git/ref/tags/v1.0": tag_route(HEAD)}))
+            record = json.loads((env.stage_root / truth.stem / "provenance.json").read_text())
+            self.assertEqual((record["tag_input"], record["tag_target"]), ("v1.0", HEAD))
+
+    def test_annotated_tag_is_dereferenced(self):
+        object_id = "1" * 40
+        code, err, *_ = self.rehearse("v1.0", {
+            f"repos/{REPO}/git/ref/tags/v1.0": tag_route(object_id, "tag"),
+            f"repos/{REPO}/git/tags/{object_id}": tag_route(HEAD)})
+        self.assertEqual((code, err), (0, ""))
+
+    def test_annotated_chain_deeper_than_the_bound_refuses(self):
+        ids = [format(index + 1, "x") * 40 for index in range(8)]
+        routes = {f"repos/{REPO}/git/ref/tags/v1.0": tag_route(ids[0], "tag")}
+        for here, there in zip(ids, ids[1:]):
+            routes[f"repos/{REPO}/git/tags/{here}"] = tag_route(there, "tag")
+        code, err, env, truth, before = self.rehearse("v1.0", routes)
+        self.assertEqual((code, refused_check(err)), (1, "tag-resolve"))
+        self.assertEqual(snapshot(env.stage_root), before)
+
+    def test_missing_tag_tells_the_maintainer_to_pass_the_commit(self):
+        code, err, *_ = self.rehearse("v9.9", {})
+        self.assertEqual((code, refused_check(err)), (1, "tag-resolve"))
+        self.assertIn("intended target commit", err)
+
+    def test_tag_naming_a_tree_or_blob_refuses(self):
+        for kind in ("tree", "blob"):
+            with self.subTest(kind):
+                code, err, *_ = self.rehearse(
+                    "v1.0", {f"repos/{REPO}/git/ref/tags/v1.0": tag_route(HEAD, kind)})
+                self.assertEqual((code, refused_check(err)), (1, "tag-resolve"))
+
+    def test_branch_of_the_same_name_is_not_a_tag(self):
+        code, err, *_ = self.rehearse(
+            "v1.0", {f"repos/{REPO}/git/ref/heads/v1.0": tag_route(HEAD)})
+        self.assertEqual((code, refused_check(err)), (1, "tag-resolve"))
+
+    def test_tag_pointing_at_another_commit_refuses(self):
+        code, err, env, truth, before = self.rehearse(
+            "v1.0", {f"repos/{REPO}/git/ref/tags/v1.0": tag_route(OTHER)})
+        self.assertEqual((code, refused_check(err)), (1, "tag-target"))
+        self.assertEqual(snapshot(env.stage_root), before)
+
+    def test_literal_commit_rehearses_a_tag_that_does_not_exist(self):
+        truth = Truth()
+        start = len(CALLS)
+        with Env() as env:
+            code, _, _ = env.run(truth)
+        self.assertEqual(code, 0)
+        endpoints = [call[-1] for call in CALLS[start:]]
+        self.assertTrue(endpoints)
+        self.assertFalse([point for point in endpoints if "/git/" in point])
+
+
+class GhFailureTests(unittest.TestCase):
+    def refuse(self, edit, expect, patches=()):
+        truth = Truth()
+        with Env() as env, contextlib.ExitStack() as stack:
+            for target, name, value in patches:
+                stack.enter_context(mock.patch.object(target, name, value))
+            before = snapshot(env.stage_root)
+            code, out, err = env.run(truth, edit=edit)
+            self.assertEqual(code, 1, err)
+            self.assertIn(refused_check(err), expect, err)
+            self.assertEqual(snapshot(env.stage_root), before)
+
+    def route(self, key):
+        return f"repos/{REPO}/actions/{key}"
+
+    def test_nonzero_exit(self):
+        self.refuse(lambda r: r.update({self.route(f"artifacts/{ARTIFACT_ID}"):
+                                        {"exit": 4, "stderr": "\x1b[31mboom\x1b[0m\n"}}),
+                    ("ci-read",))
+
+    def test_missing_attempt_is_a_404(self):
+        self.refuse(lambda r: r.pop(self.route(f"runs/{RUN_ID}/attempts/{ATTEMPT}")), ("ci-read",))
+
+    def test_malformed_json(self):
+        self.refuse(lambda r: r.update({self.route(f"artifacts/{ARTIFACT_ID}"):
+                                        {"text": "{not json"}}), ("ci-read",))
+
+    def test_json_array_instead_of_an_object(self):
+        self.refuse(lambda r: r.update({self.route(f"artifacts/{ARTIFACT_ID}"):
+                                        {"text": "[1, 2]"}}), ("ci-read",))
+
+    def test_reply_longer_than_the_bound_is_cut_off(self):
+        self.refuse(lambda r: r.update({self.route(f"artifacts/{ARTIFACT_ID}"): {"flood": 5000}}),
+                    ("download-size",), [(tool, "JSON_LIMIT", 1000)])
+
+    def test_overrun_kills_the_process_quickly(self):
+        with Env() as env:
+            env.serve(Truth(), lambda r: r.update({"endpoint": {"flood": 3 * 1024 * 1024}}))
+            with mock.patch.object(tool, "GH_COMMAND", [str(env.gh)]):
+                with self.assertRaises(tool.Refusal) as caught:
+                    tool.run_gh("endpoint", 1000)
+        self.assertEqual(caught.exception.check, "download-size")
+
+    def test_timeout(self):
+        self.refuse(lambda r: r.update({self.route(f"artifacts/{ARTIFACT_ID}"): {"hang": True}}),
+                    ("ci-read",), [(tool, "CALL_TIMEOUT", 1)])
+
+    def test_error_text_has_no_escape_sequences(self):
+        truth = Truth()
+        with Env() as env:
+            code, out, err = env.run(truth, edit=lambda r: r.update(
+                {self.route(f"artifacts/{ARTIFACT_ID}"):
+                 {"exit": 4, "stderr": "\x1b[31mboom\x1b[0m\n"}}))
+            self.assertNotIn("\x1b", err)
+            self.assertIn("boom", err)
+
+
+class MutationTests(unittest.TestCase):
+    def mutate(self, names):
+        return tuple((name, needs, (lambda *args: None) if name in names else function)
+                     for name, needs, function in tool.CHECKS)
+
+    def test_the_consistent_case_passes_under_the_real_checks(self):
+        truth = Truth()
+        record = tool.verify(truth.expected(), truth.facts(), truth.zip, tool.load_setup_tool())
+        self.assertEqual(record["checks"], [name for name, _, _ in tool.CHECKS])
+
+    def test_every_check_belongs_to_exactly_one_unit(self):
+        seen = []
+        for unit in units():
+            seen.extend(unit_members(unit))
+        self.assertEqual(sorted(seen), sorted(name for name, _, _ in tool.CHECKS))
+
+    def test_every_unit_has_a_refusal_case(self):
+        targets = {case.unit for case in CASES}
+        self.assertEqual(set(units()) - targets, set())
+
+    def test_disabling_any_unit_lets_one_of_its_cases_through(self):
+        setup = tool.load_setup_tool()
+        for unit in units():
+            accepted = []
+            for case in (case for case in CASES if case.unit == unit):
+                truth, flags = case.build()
+                try:
+                    tool.verify(truth.expected(**flags), truth.facts(), truth.zip, setup,
+                                checks=self.mutate(unit_members(unit)))
+                except tool.Refusal:
+                    continue
+                accepted.append(case.label)
+            with self.subTest(unit):
+                self.assertTrue(accepted, f"no case notices the loss of {unit}")
+
+    def test_the_real_checks_fail_closed_when_a_value_is_missing(self):
+        truth = Truth()
+        dropped = tuple(entry for entry in tool.CHECKS if entry[0] != "archive-members")
+        with mock.patch.object(tool, "CHECKS", dropped):
+            with self.assertRaises(tool.Refusal) as caught:
+                tool.verify(truth.expected(), truth.facts(), truth.zip, tool.load_setup_tool())
+        self.assertEqual(caught.exception.check, "internal")
 
 
 if __name__ == "__main__":
