@@ -128,6 +128,8 @@ def save_frame(directory, number, info, pixels, prefix="frame"):
 
 
 def trace(core, images, frame_limit, capture_dir, capture_prefix="frame", inputs=None):
+    # Hash before loading, so the digest names what was mapped, not a later read.
+    core_sha256 = hashlib.sha256(core.read_bytes()).hexdigest()
     library = bind(core)
     buffers = [c.create_string_buffer(image) for image in images]
     media = Media(*(Span(c.addressof(buffer) if image else None, len(image))
@@ -140,7 +142,7 @@ def trace(core, images, frame_limit, capture_dir, capture_prefix="frame", inputs
                 library.ik_machine_cold_reset(machine) != 0):
             raise ValueError("native media initialization failed")
         output = c.create_string_buffer(128 * 64 * 3)
-        report = {"core_sha256": hashlib.sha256(core.read_bytes()).hexdigest(),
+        report = {"core_sha256": core_sha256,
                   "frames": 0, "first_cart_fetch": None, "first_mixed_frame": None,
                   "frames_sampled": [], "stop": None}
         cycles = 0
