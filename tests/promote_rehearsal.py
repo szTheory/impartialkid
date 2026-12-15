@@ -300,12 +300,12 @@ class Env:
                 out += [f"--{key}", value]
         return out
 
-    def run(self, truth, argv=None, *, edit=None, **overrides):
+    def run(self, truth, argv=None, *, edit=None, now="2026-01-01T00:00:00Z", **overrides):
         self.serve(truth, edit)
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(tool, "GH_COMMAND", [str(self.gh)]), \
                 mock.patch.object(tool, "CHECKOUT_ROOT", self.checkout), \
-                mock.patch.object(tool, "utc_now", return_value="2026-01-01T00:00:00Z"), \
+                mock.patch.object(tool, "utc_now", return_value=now), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 code = tool.main(self.argv(truth, **overrides) if argv is None else argv)
@@ -378,9 +378,13 @@ class RehearsalTracerTests(unittest.TestCase):
         truth = Truth()
         with Env() as env:
             env.serve(truth)
+            tools = env.checkout / "tools"
+            tools.mkdir()
+            for path in (TOOL_PATH, SETUP_PATH):
+                (tools / path.name).write_bytes(path.read_bytes())
             environment = dict(os.environ, PATH=str(env.gh.parent) + os.pathsep + os.environ["PATH"])
             done = subprocess.run(
-                [sys.executable, "-B", str(TOOL_PATH)] + env.argv(truth),
+                [sys.executable, "-B", str(tools / TOOL_PATH.name)] + env.argv(truth),
                 capture_output=True, text=True, env=environment, timeout=60)
             env.collect()
             self.assertEqual((done.returncode, done.stderr), (0, ""))
@@ -762,10 +766,10 @@ class GhFailureTests(unittest.TestCase):
 
     def test_overrun_kills_the_process_quickly(self):
         with Env() as env:
-            env.serve(Truth(), lambda r: r.update({"endpoint": {"flood": 3 * 1024 * 1024}}))
+            env.serve(Truth(), lambda r: r.update({f"repos/{REPO}/flood": {"flood": 3 * 1024 * 1024}}))
             with mock.patch.object(tool, "GH_COMMAND", [str(env.gh)]):
                 with self.assertRaises(tool.Refusal) as caught:
-                    tool.run_gh("endpoint", 1000)
+                    tool.run_gh(f"repos/{REPO}/flood", 1000)
         self.assertEqual(caught.exception.check, "download-size")
 
     def test_timeout(self):
@@ -824,6 +828,163 @@ class MutationTests(unittest.TestCase):
             with self.assertRaises(tool.Refusal) as caught:
                 tool.verify(truth.expected(), truth.facts(), truth.zip, tool.load_setup_tool())
         self.assertEqual(caught.exception.check, "internal")
+
+
+PROVENANCE_KEYS = {
+    "schema", "rehearsal", "published", "repo", "workflow_name", "workflow_path", "event",
+    "run_id", "run_attempt", "head_sha", "head_branch", "artifact_id", "artifact_name",
+    "container_sha256", "archive_name", "archive_sha256", "core_sha256", "tag_input",
+    "tag_target", "verified_at", "checks",
+}
+
+
+class StagingTests(unittest.TestCase):
+    def test_identical_rerun_writes_nothing(self):
+        truth = Truth()
+        with Env() as env:
+            self.assertEqual(env.run(truth)[0], 0)
+            before = snapshot(env.stage_root)
+            code, out, err = env.run(truth, now="2027-02-02T00:00:00Z")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("already staged", out)
+            self.assertEqual(snapshot(env.stage_root), before)
+
+    def test_different_content_at_the_final_path_is_refused(self):
+        truth = Truth()
+        damage = {
+            "archive": lambda final: (final / truth.name).write_bytes(b"other"),
+            "checksum": lambda final: (final / "SHA256SUMS").write_text("0  x\n"),
+            "identity": lambda final: (final / "provenance.json").write_text(
+                (final / "provenance.json").read_text().replace(HEAD, OTHER)),
+            "extra file": lambda final: (final / "extra").write_text("x"),
+        }
+        for label, change in damage.items():
+            with self.subTest(label), Env() as env:
+                self.assertEqual(env.run(truth)[0], 0)
+                change(env.stage_root / truth.stem)
+                before = snapshot(env.stage_root)
+                code, out, err = env.run(truth)
+                self.assertEqual((code, refused_check(err)), (1, "stage-exists"))
+                self.assertEqual(snapshot(env.stage_root), before)
+
+    def test_stage_root_must_lie_inside_local_without_links(self):
+        truth = Truth()
+        with Env() as env:
+            outside = env.scratch / "elsewhere"
+            outside.mkdir()
+            (env.checkout / ".local" / "link").symlink_to(outside)
+            (env.checkout / ".local" / "plain").write_text("file")
+            roots = {
+                "outside the checkout": str(outside),
+                "checkout root": str(env.checkout),
+                "the local directory itself": str(env.checkout / ".local"),
+                "dot dot escape": str(env.checkout / ".local" / ".." / "tracked"),
+                "through a symlink": str(env.checkout / ".local" / "link" / "stage"),
+                "a symlink": str(env.checkout / ".local" / "link"),
+                "a regular file": str(env.checkout / ".local" / "plain"),
+                "below a regular file": str(env.checkout / ".local" / "plain" / "stage"),
+            }
+            for label, root in roots.items():
+                with self.subTest(label):
+                    start = len(CALLS)
+                    (env.fixtures / "calls.log").unlink(missing_ok=True)
+                    code, out, err = env.run(truth, **{"stage-root": root})
+                    self.assertEqual((code, refused_check(err)), (1, "stage-root"), err)
+                    self.assertEqual(len(CALLS), start)
+            self.assertEqual(list(outside.iterdir()), [])
+            self.assertFalse((env.checkout / "tracked").exists())
+
+    def test_missing_stage_root_is_created_private(self):
+        truth = Truth()
+        with Env() as env:
+            root = env.checkout / ".local" / "one" / "two"
+            code, out, err = env.run(truth, **{"stage-root": str(root)})
+            self.assertEqual((code, err), (0, ""))
+            for path in (root.parent, root, root / truth.stem):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700, path)
+
+    def test_modes_and_provenance_shape(self):
+        truth = Truth()
+        with Env() as env:
+            self.assertEqual(env.run(truth)[0], 0)
+            final = env.stage_root / truth.stem
+            self.assertEqual(stat.S_IMODE(final.stat().st_mode), 0o700)
+            for path in final.iterdir():
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
+            text = (final / "provenance.json").read_text()
+            record = json.loads(text)
+            self.assertEqual(set(record), PROVENANCE_KEYS)
+            self.assertEqual(record["verified_at"], "2026-01-01T00:00:00Z")
+            self.assertEqual(record["checks"], [name for name, _, _ in tool.CHECKS])
+            self.assertNotIn(str(env.scratch), text)
+            self.assertFalse([value for value in record.values()
+                              if isinstance(value, str) and value.startswith("/")])
+
+    def test_staging_survives_a_checksum_verification(self):
+        truth = Truth()
+        with Env() as env:
+            env.run(truth)
+            final = env.stage_root / truth.stem
+            line = (final / "SHA256SUMS").read_text().rstrip("\n")
+            digest, name = line.split("  ")
+            self.assertEqual(digest, hashlib.sha256((final / name).read_bytes()).hexdigest())
+
+
+def check_call_shape(call, repo):
+    """A recorded gh call must be a plain read of one repository endpoint."""
+    if not call or call[0] != "api" or len(call) < 2:
+        return f"not an api call: {call}"
+    endpoint, flags = call[-1], call[1:-1]
+    if flags and flags != ["--allow-escape-sequences"]:
+        return f"unexpected flags: {flags}"
+    if not endpoint.startswith(f"repos/{repo}/") or re.search(r"[\s]", endpoint):
+        return f"endpoint outside the repository: {endpoint}"
+    return None
+
+
+WRITE_WORDS = {"release", "secret", "pr", "issue", "gist", "label",
+               "POST", "PUT", "PATCH", "DELETE", "--method", "-X", "--input", "--field",
+               "--raw-field", "-f", "-F", "--hostname"}
+
+
+class ReadOnlyTests(unittest.TestCase):
+    def test_a_consistent_run_issues_only_plain_api_reads(self):
+        start = len(CALLS)
+        with Env() as env:
+            self.assertEqual(env.run(Truth())[0], 0)
+        self.assertTrue(CALLS[start:])
+        for call in CALLS[start:]:
+            self.assertIsNone(check_call_shape(call, REPO), call)
+
+    def test_the_shape_check_rejects_writes(self):
+        bad = [["release", "create", "v1"], ["api", "--method", "POST", f"repos/{REPO}/x"],
+               ["api", "-f", "a=b", f"repos/{REPO}/x"], ["api", "repos/other/repo/x"],
+               ["run", "rerun", "1"], ["api", "-X", "DELETE", f"repos/{REPO}/x"], []]
+        for call in bad:
+            with self.subTest(call):
+                self.assertIsNotNone(check_call_shape(call, REPO))
+
+    def test_the_tool_source_has_no_write_vocabulary(self):
+        tree = ast.parse(TOOL_PATH.read_text(encoding="utf-8"))
+        found = {node.value for node in ast.walk(tree)
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+        self.assertEqual(found & WRITE_WORDS, set())
+
+    def test_the_tool_is_not_part_of_the_archive(self):
+        setup = tool.load_setup_tool()
+        self.assertNotIn("tools/promote-rehearsal.py", setup.ARCHIVE_MEMBERS)
+        self.assertEqual(len(setup.ARCHIVE_MEMBERS), 8)
+        for relative in ("CMakeLists.txt", ".github/workflows/public-history.yml",
+                         "tools/check-linux-candidate.sh"):
+            self.assertNotIn("promote-rehearsal", (ROOT / relative).read_text(encoding="utf-8"),
+                             relative)
+
+
+def tearDownModule():
+    for call in CALLS:
+        problem = check_call_shape(call, REPO)
+        if problem:
+            raise AssertionError(problem)
 
 
 if __name__ == "__main__":
