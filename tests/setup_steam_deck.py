@@ -561,7 +561,10 @@ class FirmwareTests(RefusalSandbox):
 
     def damage(self, name, data):
         path = self.home / SYSTEM / name
-        path.unlink()
+        if path.is_dir():
+            path.rmdir()
+        elif os.path.lexists(path):
+            path.unlink()
         if data == "directory":
             path.mkdir()
         elif data is not None:
