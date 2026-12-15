@@ -71,8 +71,11 @@ with open(os.environ["IK_STUB_RECORD"], "w", encoding="utf-8") as record:
 """
 
 
-def make_home(tmp):
-    """A clean install: Flatpak RetroArch and ES-DE with no Channel F route."""
+def make_home(tmp, *, systems=None, core=None):
+    """A clean install: Flatpak RetroArch and ES-DE with no Channel F route.
+
+    systems and core, when given, are an existing custom systems file and an
+    existing Channel F core in the configured core directory."""
     home = pathlib.Path(os.path.realpath(tmp)) / "home"
     put(home, CONFIG, (
         f'libretro_directory = "~/{CORES}"\n'
@@ -87,6 +90,10 @@ def make_home(tmp):
     put(home, FLATPAK + "/saves/other.srm", b"save")
     put(home, FLATPAK + "/states/other.state", b"state")
     (home / ".local" / "state").mkdir(parents=True, exist_ok=True)
+    if systems is not None:
+        put(home, SYSTEMS_XML, systems)
+    if core is not None:
+        put(home, CORE, core)
     return home
 
 
@@ -200,6 +207,21 @@ class Sandbox(unittest.TestCase):
         self.home = make_home(self.tmp)
 
 
+def launch(home, tmp):
+    """Expand the installed command the way ES-DE does and run the stand-in."""
+    command = ET.parse(home / SYSTEMS_XML).getroot().findtext("system/command")
+    cart = pathlib.Path(tmp) / "roms" / "supported cart with spaces.bin"
+    record = pathlib.Path(tmp) / "record.json"
+    expanded = (command
+                .replace("%EMULATOR_RETROARCH%", str(home / EXPORT))
+                .replace("%CORE_RETROARCH%", str(home / CORES))
+                .replace("%ROMRAW%", str(cart)))
+    subprocess.run(["/bin/sh", "-c", expanded], check=True,
+                   env={**os.environ, "IK_STUB_RECORD": str(record)})
+    recorded = json.loads(record.read_text(encoding="utf-8"))
+    return cart, recorded
+
+
 class InstallTests(Sandbox):
     def install(self):
         archive, digest = make_candidate(self.tmp)
@@ -222,16 +244,7 @@ class InstallTests(Sandbox):
 
     def test_installed_command_passes_spaced_cartridge_as_one_argument(self):
         self.install()
-        command = ET.parse(self.home / SYSTEMS_XML).getroot().findtext("system/command")
-        cart = self.tmp / "roms" / "supported cart with spaces.bin"
-        record = self.tmp / "record.json"
-        expanded = (command
-                    .replace("%EMULATOR_RETROARCH%", str(self.home / EXPORT))
-                    .replace("%CORE_RETROARCH%", str(self.home / CORES))
-                    .replace("%ROMRAW%", str(cart)))
-        subprocess.run(["/bin/sh", "-c", expanded], check=True,
-                       env={**os.environ, "IK_STUB_RECORD": str(record)})
-        recorded = json.loads(record.read_text(encoding="utf-8"))
+        cart, recorded = launch(self.home, self.tmp)
         self.assertEqual(recorded["argv"], ["-L", str(self.home / CORE), str(cart)])
         self.assertEqual(recorded["core_sha256"], sha256(CORE_BYTES))
 
@@ -617,6 +630,260 @@ class FirmwareTests(RefusalSandbox):
         for slot, name in self.SLOTS:
             self.assertIn(f'"{slot}"', source)
         self.assertEqual(tool.FIRMWARE_NAMES, tuple(name for _, name in self.SLOTS))
+
+
+def entry(*, core="%CORE_RETROARCH%/impartialkid_libretro.so", label="Impartialkid (RetroArch)",
+          name="channelf", extra=""):
+    """One system element at indent 2, closed by a line feed."""
+    return (f"  <system>\n    <name>{name}</name>\n    <fullname>Channel F</fullname>\n"
+            f"    <path>%ROMPATH%/channelf</path>\n    <extension>.bin</extension>\n"
+            f'    <command label="{label}">&quot;%EMULATOR_RETROARCH%&quot; -L &quot;{core}&quot;'
+            f" &quot;%ROMRAW%&quot;{extra}</command>\n"
+            f"    <platform>channelf</platform>\n  </system>\n").encode()
+
+
+MAME = (b"  <system>\n    <name>mame</name>\n    <fullname>Custom MAME</fullname>\n"
+        b"    <path>%ROMPATH%/mame</path>\n    <extension>.zip</extension>\n"
+        b"    <command>mame %ROM%</command>\n    <platform>arcade</platform>\n"
+        b"  </system>\n")
+COMMENT = b"  <!-- my own <system><name>channelf</name></system> note -->\n"
+HEAD = b'<?xml version="1.0"?>\n'
+
+
+def systems_file(*parts, head=HEAD, tail=b"</systemList>\n"):
+    return head + b"<systemList>\n" + b"".join(parts) + tail
+
+
+def span_of(data, name="channelf"):
+    """The byte span of the one named system element, with its indent and line end."""
+    spans, _ = tool.system_spans(data)
+    found = [(start, end) for start, end in spans
+             if ET.fromstring(data[start:end]).findtext("name").strip() == name]
+    assert len(found) == 1, found
+    start, end = found[0]
+    return (start - 2 if data[start - 2:start] == b"  " else start,
+            end + 2 if data[end:end + 2] == b"\r\n" else end + 1)
+
+
+def without_channelf(data):
+    start, end = span_of(data)
+    return data[:start] + data[end:]
+
+
+def backups(output):
+    """Backup paths printed by a run, keyed by the original file name."""
+    return {name: pathlib.Path(path) for name, path in
+            re.findall(r"^Backup of the original (\S+): (.+)$", output, re.MULTILINE)}
+
+
+TEMPLATE_ENTRY = TEMPLATE_PATH.read_bytes()
+OLD_CORE = b"an older build of the core\n" * 40
+
+
+class EntryTests(Sandbox):
+    def run_with(self, home=None, *extra):
+        archive, digest = make_candidate(self.tmp)
+        return run_tool(home or self.home, [archive, "--sha256", digest, *extra])
+
+    def installed_entries(self, home=None):
+        root = ET.parse((home or self.home) / SYSTEMS_XML).getroot()
+        return [system for system in root.findall("system")
+                if system.findtext("name").strip() == "channelf"]
+
+    def assert_template_entry(self, home=None):
+        entries = self.installed_entries(home)
+        self.assertEqual(len(entries), 1)
+        wanted = ET.fromstring(TEMPLATE_ENTRY).find("system")
+        self.assertEqual(ET.tostring(entries[0]).strip(), ET.tostring(wanted).strip())
+
+    def assert_only_changed(self, before, after, *paths):
+        changed = {key for key in set(before) | set(after) if before.get(key) != after.get(key)}
+        allowed = {path.removeprefix(str(self.home) + "/") if isinstance(path, str) else path
+                   for path in paths}
+        self.assertLessEqual(changed, allowed - {None}, sorted(changed - allowed))
+
+    def test_insert_keeps_every_other_byte_and_the_original(self):
+        variants = {
+            "lf": systems_file(COMMENT, MAME),
+            "crlf": systems_file(COMMENT, MAME).replace(b"\n", b"\r\n"),
+            "empty list": HEAD + b"<systemList />\n",
+            "empty list no space": HEAD + b"<systemList/>\n",
+            "empty list pair": HEAD + b"<systemList></systemList>\n",
+        }
+        for label, original in variants.items():
+            with self.subTest(label):
+                home = make_home(tempfile.mkdtemp(dir=self.tmp), systems=original)
+                before = snapshot(home)
+                code, output = self.run_with(home)
+                self.assertEqual(code, 0, output)
+                after = (home / SYSTEMS_XML).read_bytes()
+                self.assert_template_entry(home)
+                if b"mame" in original:
+                    self.assertEqual(without_channelf(after), original)
+                else:
+                    self.assertEqual(len(ET.fromstring(after).findall("system")), 1)
+                saved = backups(output)["es_systems.xml"]
+                self.assertEqual(saved.read_bytes(), original)
+                self.assertTrue(str(saved).startswith(str(home / STATE)))
+                self.assert_only_changed(before, snapshot(home), CORE, SYSTEMS_XML)
+                self.assertEqual(stat.S_IMODE((home / SYSTEMS_XML).stat().st_mode), 0o644)
+
+    def test_missing_systems_file_is_created_from_the_template(self):
+        code, output = self.run_with()
+        self.assertEqual(code, 0, output)
+        self.assertEqual((self.home / SYSTEMS_XML).read_bytes(), TEMPLATE_ENTRY)
+        self.assertEqual(backups(output), {})
+
+    def test_repeat_run_writes_nothing(self):
+        self.assertEqual(self.run_with()[0], 0)
+        before = snapshot(self.home)
+        times = {path: (self.home / path).stat().st_mtime_ns for path in (CORE, SYSTEMS_XML)}
+        state = sorted(path.name for path in (self.home / STATE).rglob("*"))
+        for extra in ((), ("--replace",)):
+            code, output = self.run_with(self.home, *extra)
+            self.assertEqual(code, 0, output)
+            self.assertIn("already installed", output.lower())
+            self.assertIn(sha256(CORE_BYTES), output)
+            self.assertEqual(snapshot(self.home), before)
+            self.assertEqual(times, {path: (self.home / path).stat().st_mtime_ns
+                                     for path in times})
+            self.assertEqual(backups(output), {})
+            self.assertFalse((self.home / STATE / "journal.json").exists())
+            self.assertEqual(state, sorted(path.name for path in (self.home / STATE).rglob("*")))
+        self.assertEqual(len(self.installed_entries()), 1)
+
+    def test_repeat_run_creates_no_state_on_a_prepared_tree(self):
+        home = make_home(tempfile.mkdtemp(dir=self.tmp), core=CORE_BYTES,
+                         systems=TEMPLATE_ENTRY)
+        code, output = self.run_with(home)
+        self.assertEqual(code, 0, output)
+        self.assertIn("already installed", output.lower())
+        self.assertFalse((home / STATE).exists())
+
+    def test_equal_entry_with_other_whitespace_is_not_rewritten(self):
+        template_system = TEMPLATE_ENTRY.decode().split("<systemList>")[1].split("</systemList>")[0]
+        reformatted = systems_file(MAME, (
+            template_system.replace("\n    <", "\n          <")
+            .replace("<system>", "<system>\n<!-- note -->")).encode().strip(b"\n") + b"\n")
+        home = make_home(tempfile.mkdtemp(dir=self.tmp), core=CORE_BYTES, systems=reformatted)
+        before = snapshot(home)
+        mtime = (home / SYSTEMS_XML).stat().st_mtime_ns
+        code, output = self.run_with(home)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((home / SYSTEMS_XML).read_bytes(), reformatted)
+        self.assertEqual((home / SYSTEMS_XML).stat().st_mtime_ns, mtime)
+        self.assertEqual(snapshot(home), before)
+        self.assertIn("already installed", output.lower())
+
+    def test_same_core_without_entry_writes_only_the_systems_file(self):
+        original = systems_file(MAME)
+        home = make_home(tempfile.mkdtemp(dir=self.tmp), core=CORE_BYTES, systems=original)
+        before, mtime = snapshot(home), (home / CORE).stat().st_mtime_ns
+        code, output = self.run_with(home)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((home / CORE).stat().st_mtime_ns, mtime)
+        self.assert_only_changed(before, snapshot(home), SYSTEMS_XML)
+        self.assertEqual(set(backups(output)), {"es_systems.xml"})
+
+    def refused_unchanged(self, home, expected, *extra):
+        before = snapshot(home)
+        code, output = self.run_with(home, *extra)
+        self.assertEqual(code, 1, output)
+        self.assertIn("Nothing was changed.", output)
+        for text in expected:
+            self.assertIn(text, output)
+        self.assertEqual(snapshot(home), before)
+        self.assertFalse((home / STATE).exists())
+
+    def test_different_core_needs_replace_and_is_backed_up(self):
+        home = make_home(tempfile.mkdtemp(dir=self.tmp), core=OLD_CORE,
+                         systems=systems_file(MAME))
+        self.refused_unchanged(home, [sha256(OLD_CORE), "--replace"])
+        before = snapshot(home)
+        code, output = self.run_with(home, "--replace")
+        self.assertEqual(code, 0, output)
+        self.assertEqual((home / CORE).read_bytes(), CORE_BYTES)
+        saved = backups(output)
+        self.assertEqual(saved["impartialkid_libretro.so"].read_bytes(), OLD_CORE)
+        self.assertEqual(saved["es_systems.xml"].read_bytes(), systems_file(MAME))
+        self.assert_template_entry(home)
+        self.assert_only_changed(before, snapshot(home), CORE, SYSTEMS_XML)
+
+    def test_different_or_edited_entry_needs_replace_and_is_backed_up(self):
+        other = entry(core="%CORE_RETROARCH%/other_libretro.so", label="Other core")
+        edited = entry(extra=" --verbose")
+        for label, mine, expected in (
+                ("another core", other, ["Other core", "other_libretro.so"]),
+                ("edited entry for this core", edited, ["Impartialkid (RetroArch)",
+                                                         "--verbose"])):
+            with self.subTest(label):
+                original = systems_file(COMMENT, MAME, mine)
+                home = make_home(tempfile.mkdtemp(dir=self.tmp), core=CORE_BYTES,
+                                 systems=original)
+                self.refused_unchanged(home, expected + ["--replace"])
+                before = snapshot(home)
+                code, output = self.run_with(home, "--replace")
+                self.assertEqual(code, 0, output)
+                self.assert_template_entry(home)
+                self.assertEqual(backups(output)["es_systems.xml"].read_bytes(), original)
+                self.assertNotIn("impartialkid_libretro.so", backups(output))
+                self.assertEqual(without_channelf((home / SYSTEMS_XML).read_bytes()),
+                                 without_channelf(original))
+                self.assert_only_changed(before, snapshot(home), SYSTEMS_XML)
+
+    def test_replace_over_identical_content_writes_nothing(self):
+        home = make_home(tempfile.mkdtemp(dir=self.tmp), core=CORE_BYTES,
+                         systems=systems_file(MAME) + b"")
+        self.assertEqual(self.run_with(home)[0], 0)
+        before = snapshot(home)
+        code, output = self.run_with(home, "--replace")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(snapshot(home), before)
+        self.assertEqual(backups(output), {})
+
+    def test_unsafe_systems_files_are_refused_with_and_without_replace(self):
+        two = systems_file(entry(), entry(label="Again"))
+        cases = {
+            "two entries": two,
+            "malformed": HEAD + b"<systemList><system>",
+            "wrong root": HEAD + b"<ruleList/>\n",
+            "doctype": HEAD + b"<!DOCTYPE systemList []>\n<systemList/>\n",
+            "encoding": b'<?xml version="1.0" encoding="ISO-8859-1"?>\n<systemList/>\n',
+            "not utf-8": HEAD + b"<systemList><!-- \xff --></systemList>\n",
+            "loadExclusive": HEAD + b"<loadExclusive/>\n<systemList/>\n",
+            "oversized": HEAD + b"<systemList>" + b" " * (4 * 1024 * 1024) + b"</systemList>",
+        }
+        for label, content in cases.items():
+            for extra in ((), ("--replace",)):
+                with self.subTest(label, extra=extra):
+                    home = make_home(tempfile.mkdtemp(dir=self.tmp), systems=content)
+                    self.refused_unchanged(home, [str(home / SYSTEMS_XML)], *extra)
+                    self.assertFalse((home / CORE).exists())
+
+    def test_loadexclusive_refusal_names_the_cause(self):
+        home = make_home(tempfile.mkdtemp(dir=self.tmp),
+                         systems=HEAD + b"<loadExclusive/>\n<systemList/>\n")
+        self.refused_unchanged(home, ["loadExclusive", "does not edit"])
+
+    def test_launch_works_on_the_replaced_tree(self):
+        home = make_home(tempfile.mkdtemp(dir=self.tmp), core=OLD_CORE,
+                         systems=systems_file(MAME, entry(core="/elsewhere/x.so")))
+        code, output = self.run_with(home, "--replace")
+        self.assertEqual(code, 0, output)
+        cart, recorded = launch(home, self.tmp)
+        self.assertEqual(recorded["argv"], ["-L", str(home / CORE), str(cart)])
+        self.assertEqual(recorded["core_sha256"], sha256(CORE_BYTES))
+
+    def test_other_files_survive_every_run(self):
+        home = make_home(tempfile.mkdtemp(dir=self.tmp), core=OLD_CORE,
+                         systems=systems_file(MAME, entry(label="Old")))
+        before = snapshot(home)
+        self.assertEqual(self.run_with(home, "--replace")[0], 0)
+        after = snapshot(home)
+        for key, value in before.items():
+            if key not in (CORE, SYSTEMS_XML):
+                self.assertEqual(after.get(key), value, key)
+        self.assertEqual(set(after) - set(before), set())
 
 
 if __name__ == "__main__":
