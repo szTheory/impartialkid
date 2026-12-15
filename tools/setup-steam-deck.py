@@ -834,8 +834,13 @@ def rollback(state_dir):
             json.loads(read_bounded(journal_path, TEXT_LIMIT).decode("utf-8")), state_dir)
     except (ValueError, RecursionError, Refusal, OSError) as error:
         raise IncompleteRollback(f"the journal {journal_path} cannot be read: {error}") from error
-    if os.path.lexists(stale):
-        os.unlink(stale)
+    try:
+        if os.path.lexists(stale):
+            os.unlink(stale)
+    except OSError as error:
+        raise IncompleteRollback(
+            f"could not remove {stale} ({error}); the journal {journal_path} was kept",
+            [(str(journal_path), None, str(error))]) from error
     committed = journal["status"] == "committed"
     problems = []
     for entry in reversed(journal["entries"]):
@@ -846,19 +851,27 @@ def rollback(state_dir):
                 settle(entry)
         except (OSError, Refusal) as error:
             problems.append((entry["target"], entry["backup"], str(error)))
-    if not committed:
-        for entry in reversed(journal["entries"]):
-            for directory in reversed(entry["created_dirs"]):
-                if os.path.isdir(directory) and not os.path.islink(directory) \
-                        and not os.listdir(directory):
-                    os.rmdir(directory)
-    if problems:
+    backups = state_dir / "backups" / journal["transaction"]
+    try:
+        if not committed:
+            for entry in reversed(journal["entries"]):
+                for directory in reversed(entry["created_dirs"]):
+                    if os.path.isdir(directory) and not os.path.islink(directory) \
+                            and not os.listdir(directory):
+                        os.rmdir(directory)
+        if problems:
+            raise IncompleteRollback(
+                f"{len(problems)} file(s) could not be restored; "
+                "the journal and backups were kept", problems)
+        if not committed:
+            remove_transaction_backups(state_dir, journal["transaction"])
+        os.unlink(journal_path)
+    except OSError as error:
+        rows = problems or [(str(journal_path), str(backups), str(error))]
         raise IncompleteRollback(
-            f"{len(problems)} file(s) could not be restored; the journal and backups were kept",
-            problems)
-    if not committed:
-        remove_transaction_backups(state_dir, journal["transaction"])
-    os.unlink(journal_path)
+            f"cleaning up after the restore failed ({error}); "
+            f"the journal {journal_path} and the backups in {backups} were kept",
+            rows) from error
     return "cleaned" if committed else "restored"
 
 

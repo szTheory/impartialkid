@@ -1129,6 +1129,32 @@ class RecoveryTests(RecoverySandbox):
                 self.assertEqual(sorted((home / STATE / "backups").rglob("*"))
                                  if (home / STATE / "backups").exists() else [], saved)
 
+    def test_a_cleanup_failure_while_recovering_exits_three_and_keeps_the_evidence(self):
+        """Regression: an OSError after the restore was reported as a refusal with exit 1."""
+        cases = {
+            "journal unlink": lambda name, path: name == "unlink" and path.endswith("/journal.json"),
+            "backup removal": lambda name, path: name == "unlink" and "/backups/" in path,
+            "backups rmdir": lambda name, path: name == "rmdir" and "/backups/" in path,
+        }
+        for label, matches in cases.items():
+            for command in (["--recover"], None):
+                with self.subTest(label, command=command):
+                    home, start = self.killed(replace_home, ("--replace",))
+                    argv = command or self.argv("--replace")
+
+                    def hook(name, args):
+                        if matches(name, str(args[0])):
+                            raise OSError("injected")
+
+                    code, output = run_tool(home, argv, hook=hook)
+                    self.assertEqual(code, 3, output)
+                    self.assertNotIn("Nothing was changed", output)
+                    self.assertIn(str(home / STATE / "journal.json"), output)
+                    self.assertTrue((home / STATE / "journal.json").is_file())
+                    code, output = run_tool(home, ["--recover"])
+                    self.assertEqual(code, 0, output)
+                    self.assertEqual(snapshot(home), start)
+
     def test_recovery_does_not_need_the_configuration(self):
         home, start = self.killed()
         (home / CONFIG).unlink()
