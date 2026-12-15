@@ -253,10 +253,17 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/promote_rehearsal.py)
     set_tests_properties(promote_rehearsal PROPERTIES TIMEOUT 120)
 
+    add_test(NAME native_boot_trace
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/trace_channel_f_boot.py
+            $<TARGET_FILE:impartialkid_libretro>)
+    set_tests_properties(native_boot_trace PROPERTIES TIMEOUT 120)
+
     set(IK_REQUIRED_TESTS
         channel_f_f8 channel_f_devices f8_reset_cart diagnostic_devices diagnostic_replay
         machine_rule_negative_control libretro_abi channel_f_no_content
-        production_media_refusal staged_diagnostic setup_steam_deck promote_rehearsal)
+        production_media_refusal staged_diagnostic setup_steam_deck promote_rehearsal
+        native_boot_trace)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         list(APPEND IK_REQUIRED_TESTS
             libfuturo_source libfuturo_relocated libfuturo_content_contract)
