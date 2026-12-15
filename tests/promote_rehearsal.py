@@ -1019,6 +1019,44 @@ class UndoAndCommitTests(unittest.TestCase):
         self.assertEqual(kept, "keep")
 
 
+class OsErrorRefusalTests(unittest.TestCase):
+    def test_an_unreadable_existing_directory_is_a_stage_exists_refusal(self):
+        truth = Truth()
+        with Env() as env:
+            self.assertEqual(env.run(truth)[0], 0)
+            with mock.patch.object(os, "listdir", only_for(truth.stem, os.listdir,
+                                                           PermissionError(13, "denied"))):
+                code, out, err = env.run(truth)
+        self.assertEqual((code, refused_check(err)), (1, "stage-exists"), err)
+
+    def test_an_uninspectable_stage_root_is_a_stage_root_refusal(self):
+        truth = Truth()
+        with Env() as env:
+            with mock.patch.object(os, "lstat", only_for(str(env.stage_root), os.lstat,
+                                                         PermissionError(13, "denied"))):
+                code, out, err = env.run(truth)
+            self.assertEqual(list(env.stage_root.iterdir()), [])
+        self.assertEqual((code, refused_check(err)), (1, "stage-root"), err)
+
+    def test_the_final_rename_does_not_replace_a_directory_that_appeared_meanwhile(self):
+        truth = Truth()
+        real_sync = tool._sync_directory
+
+        def other_run_wins(path):
+            real_sync(path)
+            if pathlib.Path(path).name.startswith(".partial-"):
+                (pathlib.Path(path).parent / truth.stem).mkdir()
+
+        with Env() as env:
+            with mock.patch.object(tool, "_sync_directory", other_run_wins):
+                code, out, err = env.run(truth)
+            names = sorted(path.name for path in env.stage_root.iterdir())
+            appeared = list((env.stage_root / truth.stem).iterdir())
+        self.assertEqual((code, refused_check(err)), (1, "stage-exists"), err)
+        self.assertEqual(names, [truth.stem])
+        self.assertEqual(appeared, [])
+
+
 def check_call_shape(call, repo):
     """A recorded gh call must be a plain read of one repository endpoint."""
     if not call or call[0] != "api" or len(call) < 2:
