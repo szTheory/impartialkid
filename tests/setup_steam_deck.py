@@ -145,7 +145,7 @@ def make_candidate(tmp, *, core=CORE_BYTES, manifest_core=None, manifest_edit=No
     return path, sha256(path.read_bytes())
 
 
-def run_tool(home, argv, *, path_dirs=(), environ=None, euid=1000):
+def run_tool(home, argv, *, path_dirs=(), environ=None, euid=1000, system_exports=None):
     """Run main() against a generated home with every host lookup redirected."""
     with tempfile.TemporaryDirectory() as scratch:
         empty = pathlib.Path(scratch) / "empty"
@@ -157,7 +157,8 @@ def run_tool(home, argv, *, path_dirs=(), environ=None, euid=1000):
             **(environ or {}),
         }
         with mock.patch.dict(os.environ, patched), \
-                mock.patch.object(tool, "SYSTEM_FLATPAK_EXPORTS", empty, create=True), \
+                mock.patch.object(tool, "SYSTEM_FLATPAK_EXPORTS",
+                                  pathlib.Path(system_exports or empty), create=True), \
                 mock.patch.object(tool, "FIRMWARE_CRC32", tuple(
                     zlib.crc32(data) for data in FIRMWARE.values()), create=True), \
                 mock.patch.object(os, "geteuid", return_value=euid), \
@@ -249,6 +250,295 @@ class InstallTests(Sandbox):
                 self.assertEqual(node.level, 0)
                 imported.add(node.module.split(".")[0])
         self.assertLessEqual(imported, set(sys.stdlib_module_names))
+
+
+class RefusalSandbox(Sandbox):
+    def assert_refused(self, expected, argv, home=None, **options):
+        home = home or self.home
+        before = snapshot(home)
+        code, output = run_tool(home, argv, **options)
+        self.assertEqual(code, 1, output)
+        self.assertIn(expected, output)
+        self.assertIn("Nothing was changed.", output)
+        self.assertEqual(snapshot(home), before)
+        self.assertFalse((home / STATE).exists())
+
+
+def edited(*path, value):
+    """A manifest edit that sets, or with None removes, one field."""
+    def edit(manifest):
+        for key in path[:-1]:
+            manifest = manifest[key]
+        if value is None:
+            del manifest[path[-1]]
+        else:
+            manifest[path[-1]] = value
+    return edit
+
+
+class CandidateRefusalTests(RefusalSandbox):
+    def test_damaged_candidates(self):
+        member = ARCHIVE_ROOT + "/"
+        cases = [
+            ("altered core", "core SHA-256 does not match",
+             {"core": b"altered", "manifest_core": CORE_BYTES}),
+            ("schema", "schema is unexpected", {"manifest_edit": edited("schema", value="v2")}),
+            ("commit", "source commit is invalid",
+             {"manifest_edit": edited("source_commit", value="abc")}),
+            ("workflow", "is missing workflow", {"manifest_edit": edited("workflow", value="")}),
+            ("run id absent", "is missing run_id",
+             {"manifest_edit": edited("run_id", value=None)}),
+            ("run id", "not numeric", {"manifest_edit": edited("run_id", value="seven")}),
+            ("run attempt", "not numeric",
+             {"manifest_edit": edited("run_attempt", value="one")}),
+            ("archive name", "original file name",
+             {"manifest_edit": edited("archive_name", value="other.tar.gz")}),
+            ("untied name", "not tied to its source commit",
+             {"manifest_edit": edited("run_id", value="8")}),
+            ("artifact name", "artifact name does not match",
+             {"manifest_edit": edited("artifact_name", value="other")}),
+            ("runner type", "runner record is not a JSON object",
+             {"manifest_edit": edited("runner", value=[])}),
+            ("image", "not Ubuntu 22.04",
+             {"manifest_edit": edited("runner", "image", value="ubuntu-24.04")}),
+            ("machine", "not Ubuntu 22.04",
+             {"manifest_edit": edited("runner", "machine", value="arm64")}),
+            ("distribution", "not Ubuntu 22.04",
+             {"manifest_edit": edited("runner", "distribution", value="Debian 12")}),
+            ("architecture", "not Ubuntu 22.04",
+             {"manifest_edit": edited("runner", "architecture", value="ARM64")}),
+            ("core type", "core record is not a JSON object",
+             {"manifest_edit": edited("core", value="core")}),
+            ("core path", "core path is unexpected",
+             {"manifest_edit": edited("core", "path", value="core.so")}),
+            ("core digest", "core SHA-256 does not match",
+             {"manifest_edit": edited("core", "sha256", value="0" * 64)}),
+            ("manifest array", "is not a JSON object", {"manifest_bytes": b"[]"}),
+            ("manifest text", "cannot be decoded", {"manifest_bytes": b"{"}),
+            ("manifest encoding", "cannot be decoded", {"manifest_bytes": b"\xff"}),
+            ("manifest nesting", "cannot be decoded", {"manifest_bytes": b"[" * 60000}),
+            ("extra member", "more than 8 members",
+             {"extra_members": [(member + "extra", b"")]}),
+            ("unexpected member", "unexpected archive member",
+             {"replace_members": {"LICENSE": None, "other": b""}}),
+            ("duplicate member", "duplicate archive member",
+             {"replace_members": {"LICENSE": None},
+              "extra_members": [(member + "manifest.json", b"{}")]}),
+            ("traversal", "unsafe archive member path",
+             {"replace_members": {"LICENSE": None},
+              "extra_members": [(member + "../escape", b"")]}),
+            ("missing member", "missing members", {"replace_members": {"LICENSE": None}}),
+            ("link member", "not a regular file",
+             {"member_types": {"LICENSE": tarfile.SYMTYPE}}),
+            ("oversized member", "size bound",
+             {"replace_members": {"docs/es-de-channelf.xml": b" " * (128 * 1024 + 1)}}),
+            ("truncated", "cannot be decoded", {"truncate": 100}),
+            ("renamed", "original file name",
+             {"archive_name": ARCHIVE_NAME.replace(".tar.gz", " (1).tar.gz")}),
+        ]
+        for label, expected, damage in cases:
+            with self.subTest(label):
+                archive, digest = make_candidate(self.tmp, **damage)
+                self.assert_refused(expected, [archive, "--sha256", digest])
+
+    def test_wrong_digest_is_reported(self):
+        archive, _ = make_candidate(self.tmp)
+        self.assert_refused("SHA-256 mismatch", [archive, "--sha256", "0" * 64])
+
+    def test_root_is_refused(self):
+        archive, digest = make_candidate(self.tmp)
+        self.assert_refused("as root", [archive, "--sha256", digest], euid=0)
+
+    def test_usage_errors_exit_2(self):
+        for argv in ([], ["archive.tar.gz"], ["archive.tar.gz", "--sha256", "abc"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(run_tool(self.home, argv)[0], 2)
+
+
+def rules(emulator=None, cores=None):
+    text = "<ruleList>"
+    if emulator is not None:
+        kind, entry = emulator
+        text += (f'<emulator name="RETROARCH"><rule type="{kind}">'
+                 f"<entry>{entry}</entry></rule></emulator>")
+    if cores is not None:
+        text += (f'<core name="RETROARCH"><rule type="corepath">'
+                 f"<entry>{cores}</entry></rule></core>")
+    return (text + "</ruleList>").encode()
+
+
+class DiscoveryRefusalTests(RefusalSandbox):
+    def setUp(self):
+        super().setUp()
+        self.archive, self.digest = make_candidate(self.tmp)
+        self.argv = [self.archive, "--sha256", self.digest]
+
+    def fresh_home(self):
+        temporary = tempfile.mkdtemp(dir=self.tmp)
+        return make_home(temporary)
+
+    def assert_installs(self, home, **options):
+        code, output = run_tool(home, self.argv, **options)
+        self.assertEqual(code, 0, output)
+        return output
+
+    def config(self, home, key=None, line=None):
+        """Drop the line for key, then append the given line."""
+        path = home / CONFIG
+        lines = [old for old in path.read_text().splitlines()
+                 if key is None or not old.startswith(key + " ")]
+        path.write_text("\n".join(lines + ([line] if line else [])) + "\n")
+
+    def test_configuration(self):
+        for key in ("libretro_directory", "system_directory"):
+            cases = [
+                ("missing", f"{key} is not set", None),
+                ("unquoted", "not in the quoted form", f"{key} = /tmp"),
+                ("relative", "relative", f'{key} = "cores"'),
+                ("default", "default", f'{key} = "default"'),
+                ("empty", "empty", f'{key} = ""'),
+                ("application", "':'", f'{key} = ":/cores"'),
+                ("sandbox", "inside the Flatpak", f'{key} = "/app"'),
+                ("sandbox child", "inside the Flatpak", f'{key} = "/app/lib"'),
+                ("absent", "not an existing directory", f'{key} = "~/nowhere"'),
+            ]
+            for label, expected, line in cases:
+                with self.subTest(key=key, case=label):
+                    home = self.fresh_home()
+                    self.config(home, key, line)
+                    self.assert_refused(expected, self.argv, home)
+        cases = [
+            ("repeated", "different values", 'libretro_directory = "~/other"'),
+            ("include", "#include", '#include "other.cfg"'),
+            ("content directory", "systemfiles_in_content_dir",
+             'systemfiles_in_content_dir = "true"'),
+        ]
+        for label, expected, line in cases:
+            with self.subTest(label):
+                home = self.fresh_home()
+                self.config(home, line=line)
+                self.assert_refused(expected, self.argv, home)
+
+    def test_missing_configuration(self):
+        (self.home / CONFIG).unlink()
+        self.assert_refused("start RetroArch once and quit it", self.argv)
+
+    def test_harmless_configuration_installs(self):
+        self.config(self.home, line=(
+            '# system_directory = "default"\n'
+            f'system_directory = "~/{SYSTEM}"\n'
+            'systemfiles_in_content_dir = "false"'))
+        put(self.home, FLATPAK + "/config/Impartialkid Channel F/x.cfg",
+            b'video_smooth = "false"\n')
+        self.assert_installs(self.home)
+
+    def test_overrides(self):
+        folder = "/Impartialkid Channel F/"
+        for line in ('system_directory = "/tmp"', "libretro_directory = /tmp",
+                     'systemfiles_in_content_dir = "false"', '#include "a.cfg"'):
+            with self.subTest(line):
+                home = self.fresh_home()
+                put(home, FLATPAK + "/config" + folder + "game.cfg", line.encode())
+                self.assert_refused("game.cfg", self.argv, home)
+        with self.subTest("configured override directory"):
+            home = self.fresh_home()
+            self.config(home, line='rgui_config_directory = "~/overrides"')
+            put(home, "overrides" + folder + "core.cfg", b'system_directory = "/tmp"\n')
+            self.assert_refused("core.cfg", self.argv, home)
+
+    def test_emulator(self):
+        stub = b"#!/bin/sh\n"
+        with self.subTest("no export"):
+            home = self.fresh_home()
+            (home / EXPORT).unlink()
+            self.assert_refused("found none", self.argv, home)
+        with self.subTest("two exports"):
+            home = self.fresh_home()
+            exports = put(self.tmp, "exports/org.libretro.RetroArch", stub, 0o755).parent
+            self.assert_refused("exactly one", self.argv, home, system_exports=exports)
+        with self.subTest("native on PATH"):
+            home = self.fresh_home()
+            native = put(self.tmp, "native/retroarch", stub, 0o755)
+            self.assert_refused(str(native), self.argv, home, path_dirs=[native.parent])
+        with self.subTest("AppImage"):
+            home = self.fresh_home()
+            image = put(home, "Applications/RetroArch-Linux-x86_64.AppImage", stub, 0o755)
+            self.assert_refused(str(image), self.argv, home)
+        with self.subTest("Flatpak export on PATH"):
+            home = self.fresh_home()
+            self.assert_installs(home, path_dirs=[(home / EXPORT).parent])
+
+    def test_earlier_core(self):
+        shadow = put(self.home, ".config/retroarch/cores/impartialkid_libretro.so", b"old")
+        self.assert_refused(str(shadow), self.argv)
+        self.assert_refused(str(shadow), self.argv + ["--replace"])
+
+    def test_unsearched_core_directory(self):
+        (self.home / "elsewhere").mkdir()
+        self.config(self.home, "libretro_directory", 'libretro_directory = "~/elsewhere"')
+        self.assert_refused("does not search", self.argv)
+
+    def test_custom_find_rules(self):
+        path = "ES-DE/custom_systems/es_find_rules.xml"
+        put(self.tmp, "elsewhere/retroarch", b"#!/bin/sh\n", 0o755)
+        refused = [
+            ("emulator", "instead of the RetroArch Flatpak",
+             rules(emulator=("staticpath", self.tmp / "elsewhere/retroarch"))),
+            ("no emulator", "found no RetroArch",
+             rules(emulator=("staticpath", "~/nothing"))),
+            ("cores", "does not search", rules(cores="~/elsewhere")),
+            ("variable", "not supported", rules(cores="%ESPATH%/cores")),
+            ("relative corepath", "not supported", rules(cores="cores")),
+            ("relative staticpath", "not supported",
+             rules(emulator=("staticpath", "bin/retroarch"))),
+            ("doctype", "DOCTYPE", b"<!DOCTYPE ruleList []><ruleList/>"),
+            ("malformed", "malformed XML", b"<ruleList>"),
+            ("root", "ruleList", b"<systemList/>"),
+        ]
+        for label, expected, content in refused:
+            with self.subTest(label):
+                home = self.fresh_home()
+                put(home, path, content)
+                self.assert_refused(expected, self.argv, home)
+        accepted = [
+            ("same locations", rules(emulator=("staticpath", "~/" + EXPORT),
+                                     cores="~/" + CORES)),
+            ("unrelated", b'<ruleList><emulator name="MAME"><rule type="staticpath">'
+                          b"<entry>%ESPATH%/mame</entry></rule></emulator></ruleList>"),
+        ]
+        for label, content in accepted:
+            with self.subTest(label):
+                home = self.fresh_home()
+                put(home, path, content)
+                self.assert_installs(home)
+
+    def test_esde_application_directory(self):
+        with self.subTest("absent"):
+            home = self.fresh_home()
+            (home / "ES-DE").rename(home / "moved")
+            self.assert_refused("start ES-DE once", self.argv, home)
+        with self.subTest("legacy"):
+            home = self.fresh_home()
+            (home / "ES-DE").rename(home / ".emulationstation")
+            self.assert_refused("older layout", self.argv, home)
+        with self.subTest("ESDE_APPDATA_DIR"):
+            home = self.fresh_home()
+            (home / "ES-DE").rename(home / "moved")
+            self.assert_installs(home, environ={"ESDE_APPDATA_DIR": str(home / "moved")})
+            self.assertTrue((home / "moved/custom_systems/es_systems.xml").is_file())
+
+    def test_linked_destinations(self):
+        for relative in (CORE, SYSTEMS_XML):
+            with self.subTest(relative):
+                home = self.fresh_home()
+                (home / relative).parent.mkdir(parents=True, exist_ok=True)
+                (home / relative).symlink_to(home / "ES-DE/settings/es_settings.xml")
+                self.assert_refused("symbolic link", self.argv, home)
+                self.assert_refused("symbolic link", self.argv + ["--replace"], home)
+
+    def test_library_name_matches_the_core(self):
+        source = (ROOT / "src/host/libretro/core.c").read_text(encoding="utf-8")
+        self.assertIn(f'"{tool.CORE_LIBRARY_NAME}", "', source)
 
 
 if __name__ == "__main__":
