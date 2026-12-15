@@ -562,6 +562,51 @@ class LoadedCoreTests(unittest.TestCase):
         self.assertEqual(list(base.iterdir()), [])
 
 
+class LoadFailureTests(unittest.TestCase):
+    def test_a_missing_symbol_is_reported_by_name_not_as_a_host_problem(self):
+        workspace = Workspace(self)
+        real = TRACE.c.CDLL
+
+        class Lacking:
+            def __init__(self, path):
+                self.library = real(path)
+
+            def __getattr__(self, name):
+                if name == "ik_machine_set_channel_f_input":
+                    raise AttributeError(name)
+                return getattr(self.library, name)
+        with mock.patch.object(CHECK.TRACE.c, "CDLL", Lacking):
+            code, _, err = workspace.run(title="videocart-1")
+        self.assertEqual(code, 1)
+        self.assertIn("ik_machine_set_channel_f_input", err)
+        self.assertNotIn("Linux x86-64", err)
+        self.assertEqual(workspace.report_files(), [])
+
+    def test_an_attribute_error_after_the_load_is_a_bug_not_a_load_failure(self):
+        workspace = Workspace(self)
+        with mock.patch.object(CHECK.TRACE, "trace", side_effect=AttributeError("bug")):
+            with self.assertRaises(AttributeError):
+                workspace.run(title="videocart-1")
+
+    def test_an_os_error_after_the_load_is_not_called_a_load_failure(self):
+        workspace = Workspace(self)
+        with mock.patch.object(CHECK.TRACE, "trace", side_effect=OSError(2, "vanished")):
+            code, _, err = workspace.run(title="videocart-1")
+        self.assertEqual(code, 1)
+        self.assertNotIn("could not be loaded", err)
+        self.assertNotIn("Linux x86-64", err)
+        self.assertTrue(err.startswith("refused: "), err)
+
+    def test_an_unloadable_core_still_names_the_host_requirement(self):
+        workspace = Workspace(self)
+        junk = workspace.root / ".local" / "junk.so"
+        junk.write_bytes(b"not a native library")
+        code, _, err = workspace.run(core=junk, digest=hashlib.sha256(junk.read_bytes()).hexdigest())
+        self.assertEqual(code, 1)
+        self.assertIn("could not be loaded", err)
+        self.assertIn("Linux x86-64", err)
+
+
 class BoundsTests(unittest.TestCase):
     @staticmethod
     def at_limit(bounds, size):

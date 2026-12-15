@@ -332,9 +332,13 @@ def run_title(core, options, name, title, images, pin):
     press = (tuple(bounds["press"]), press_frame, bounds["press_hold"])
     try:
         observed, digests = observe(core, images, press, frames)
-    except (OSError, AttributeError):
+    except TRACE.CoreLoadError as error:
+        if error.symbol:
+            raise Refusal(f"the core lacks the native symbol {error.symbol}") from None
         raise Refusal("the core could not be loaded on this host; the pinned core "
                       "needs a Linux x86-64 host") from None
+    except OSError as error:
+        raise Refusal(f"native boot failed: {error.strerror or 'a file operation failed'}") from None
     except ValueError as error:
         raise Refusal(f"native boot failed: {error}") from None
     if any(digest != pin for digest in digests):

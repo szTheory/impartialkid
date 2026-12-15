@@ -80,8 +80,19 @@ STOP = {
 }
 
 
+class CoreLoadError(OSError):
+    """The core could not be loaded, or lacks a required native symbol (symbol is set)."""
+
+    def __init__(self, message, symbol=None):
+        super().__init__(message)
+        self.symbol = symbol
+
+
 def bind(core):
-    library = c.CDLL(str(core.resolve()))
+    try:
+        library = c.CDLL(str(core.resolve()))
+    except OSError:
+        raise CoreLoadError("the core could not be loaded") from None
     for name, arguments, result in (
         ("create", [c.POINTER(c.c_void_p), Allocator], c.c_int),
         ("load_channel_f", [c.c_void_p, c.POINTER(Media)], c.c_int),
@@ -91,7 +102,11 @@ def bind(core):
         ("video", [c.c_void_p, c.c_void_p, c.c_size_t, c.POINTER(Video)], c.c_int),
         ("destroy", [c.c_void_p], None),
     ):
-        function = getattr(library, f"ik_machine_{name}")
+        symbol = f"ik_machine_{name}"
+        try:
+            function = getattr(library, symbol)
+        except AttributeError:
+            raise CoreLoadError(f"the core lacks {symbol}", symbol) from None
         function.argtypes = arguments
         function.restype = result
     return library
