@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Install a verified Impartialkid candidate into RetroArch Flatpak and ES-DE.
+
+Everything is checked before anything is written. The tool never prompts and
+never creates, copies or changes firmware, frontend settings, saves or states.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import fcntl
+import glob
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import tarfile
+import xml.etree.ElementTree as ElementTree
+import xml.parsers.expat
+import zlib
+from dataclasses import dataclass
+from pathlib import Path
+
+ARCHIVE_ROOT = "impartialkid-linux-x86_64"
+ARCHIVE_MEMBERS = {
+    "LICENSE": 1024 * 1024,
+    "THIRD-PARTY-NOTICES/libretro.h": 2 * 1024 * 1024,
+    "docs/channel-f-ntsc.md": 2 * 1024 * 1024,
+    "docs/es-de-channelf.xml": 128 * 1024,
+    "docs/steam-deck.md": 2 * 1024 * 1024,
+    "lib/impartialkid_libretro.so": 16 * 1024 * 1024,
+    "manifest.json": 64 * 1024,
+    "tools/setup-steam-deck.py": 256 * 1024,
+}
+ARCHIVE_LIMIT = 64 * 1024 * 1024
+EXPANDED_LIMIT = 32 * 1024 * 1024
+TEXT_LIMIT = 4 * 1024 * 1024
+CORE_NAME = "impartialkid_libretro.so"
+FLATPAK_APP = "org.libretro.RetroArch"
+SYSTEM_FLATPAK_EXPORTS = Path("/var/lib/flatpak/exports/bin")
+
+
+class Refusal(Exception):
+    """A preflight finding that stops setup before anything is written."""
+
+
+class SetupFailed(Exception):
+    """A failure after writing began."""
+
+
+@dataclass(frozen=True)
+class Candidate:
+    core: bytes
+    core_sha256: str
+    template: bytes
+
+
+@dataclass(frozen=True)
+class RetroArchDirs:
+    config: Path
+    cores: Path
+    system: Path
+
+
+@dataclass(frozen=True)
+class Launch:
+    emulator: Path
+    core_dirs: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class Change:
+    target: Path
+    data: bytes
+    mode: int
+    old_sha256: str | None
+    kind: str
+
+
+@dataclass(frozen=True)
+class Plan:
+    candidate: Candidate
+    home: Path
+    environ: dict
+    replace: bool
+    changes: tuple[Change, ...]
+    appdata: Path
+    core_path: Path
+    systems_path: Path
+    command: str
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_bounded(path, limit):
+    """Read a regular file, refusing anything else or anything oversized."""
+    if not path.is_file():
+        raise Refusal(f"not a regular file: {path}")
+    with open(path, "rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise Refusal(f"file is larger than {limit} bytes: {path}")
+    return data
+
+
+def file_digest(path):
+    return digest(read_bounded(path, ARCHIVE_LIMIT))
+
+
+# Candidate archive
+
+def read_members(data):
+    """Return the archive members in memory after checking each one."""
+    expected = {f"{ARCHIVE_ROOT}/{name}": limit for name, limit in ARCHIVE_MEMBERS.items()}
+    contents = {}
+    total = 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as bundle:
+        for member in bundle:
+            name = member.name
+            if len(contents) >= len(expected):
+                raise Refusal(f"archive holds more than {len(expected)} members")
+            if (not name or name.startswith("/") or "\\" in name
+                    or any(part in ("", ".", "..") for part in name.split("/"))
+                    or re.match(r"^[A-Za-z]:", name)):
+                raise Refusal(f"unsafe archive member path: {name!r}")
+            if name in contents:
+                raise Refusal(f"duplicate archive member: {name}")
+            if name not in expected:
+                raise Refusal(f"unexpected archive member: {name}")
+            if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+                raise Refusal(f"archive member is not a regular file: {name}")
+            if member.pax_headers:
+                raise Refusal(f"extended tar metadata on archive member: {name}")
+            if member.mode & 0o7000:
+                raise Refusal(f"setuid, setgid or sticky mode on archive member: {name}")
+            if member.size < 0 or member.size > expected[name]:
+                raise Refusal(f"archive member exceeds its size bound: {name}")
+            total += member.size
+            if total > EXPANDED_LIMIT:
+                raise Refusal("archive contents exceed the expanded size bound")
+            with bundle.extractfile(member) as source:
+                contents[name] = source.read()
+            if len(contents[name]) != member.size:
+                raise Refusal(f"archive member is truncated: {name}")
+    missing = sorted(set(expected) - set(contents))
+    if missing:
+        raise Refusal(f"archive is missing members: {', '.join(missing)}")
+    return {name.removeprefix(ARCHIVE_ROOT + "/"): body for name, body in contents.items()}
+
+
+def check_manifest(raw, archive_name, core_sha256):
+    def require(condition, what):
+        if not condition:
+            raise Refusal(f"candidate manifest {what} in {archive_name}")
+
+    manifest = json.loads(raw.decode("utf-8"))
+    require(isinstance(manifest, dict), "is not a JSON object")
+    require(manifest.get("schema") == "impartialkid-linux-candidate-v1", "schema is unexpected")
+    commit = str(manifest.get("source_commit", ""))
+    require(re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", commit), "source commit is invalid")
+    for key in ("workflow", "run_id", "run_attempt", "archive_name"):
+        require(str(manifest.get(key, "")).strip(), f"is missing {key}")
+    run, attempt = str(manifest["run_id"]), str(manifest["run_attempt"])
+    require(run.isdigit() and attempt.isdigit(), "run identity is not numeric")
+    require(manifest["archive_name"] == archive_name,
+            f"names {manifest['archive_name']!r}; keep the original file name of the download,")
+    require(archive_name == f"{ARCHIVE_ROOT}-{commit[:12]}-run{run}-attempt{attempt}.tar.gz",
+            "archive name is not tied to its source commit and run attempt")
+    require(manifest.get("artifact_name") == archive_name.removesuffix(".tar.gz"),
+            "artifact name does not match the archive")
+    runner = manifest.get("runner")
+    require(isinstance(runner, dict), "runner record is not a JSON object")
+    require(runner.get("image") == "ubuntu-22.04" and runner.get("machine") == "x86_64"
+            and str(runner.get("distribution", "")).startswith("Ubuntu 22.04")
+            and str(runner.get("architecture", "")).lower() in ("x64", "x86_64"),
+            "runner is not Ubuntu 22.04 x86_64")
+    core = manifest.get("core")
+    require(isinstance(core, dict), "core record is not a JSON object")
+    require(core.get("path") == "lib/impartialkid_libretro.so", "core path is unexpected")
+    require(str(core.get("sha256", "")).lower() == core_sha256,
+            "core SHA-256 does not match the core member")
+
+
+def load_candidate(archive_path, expected_sha256):
+    path = Path(archive_path)
+    data = read_bounded(path, ARCHIVE_LIMIT)
+    actual = digest(data)
+    if actual != expected_sha256.lower():
+        raise Refusal(f"archive SHA-256 mismatch for {path}: "
+                      f"expected {expected_sha256.lower()}, found {actual}")
+    try:
+        members = read_members(data)
+        core = members["lib/impartialkid_libretro.so"]
+        core_sha256 = digest(core)
+        check_manifest(members["manifest.json"], path.name, core_sha256)
+    except (tarfile.TarError, OSError, EOFError, zlib.error, ValueError, RecursionError) as error:
+        raise Refusal(f"archive {path} cannot be decoded: {error}") from error
+    return Candidate(core, core_sha256, members["docs/es-de-channelf.xml"])
+
+
+def parse_xml(data, path):
+    """Parse XML without accepting a DOCTYPE and therefore any entity."""
+    def refuse_doctype(*_):
+        raise Refusal(f"DOCTYPE is not accepted in {path}")
+
+    parser = xml.parsers.expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = refuse_doctype
+    try:
+        parser.Parse(data, True)
+        return ElementTree.fromstring(data)
+    except (xml.parsers.expat.ExpatError, ElementTree.ParseError, ValueError, LookupError) as error:
+        raise Refusal(f"malformed XML in {path}: {error}") from error
+
+
+def template_command(template):
+    root = parse_xml(template, "the archive member docs/es-de-channelf.xml")
+    systems = root.findall("system")
+    if (root.tag != "systemList" or len(systems) != 1
+            or (systems[0].findtext("name") or "").strip() != "channelf"
+            or len(systems[0].findall("command")) != 1):
+        raise Refusal("the archive's ES-DE template is not one channelf system with one command")
+    return (systems[0].findtext("command") or "").strip()
+
+
+# Destinations
+
+def read_retroarch_config(home):
+    config = home / ".var" / "app" / FLATPAK_APP / "config" / "retroarch" / "retroarch.cfg"
+    if not config.is_file():
+        raise Refusal(f"no RetroArch Flatpak configuration at {config}; "
+                      "start RetroArch once and quit it")
+    text = read_bounded(config, TEXT_LIMIT).decode("utf-8")
+    found = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r'\s*(libretro_directory|system_directory)\s*=\s*"([^"]*)"\s*', line)
+        if match:
+            found[match[1]] = match[2]
+    directories = []
+    for key in ("libretro_directory", "system_directory"):
+        if key not in found:
+            raise Refusal(f"{key} is not set in {config}")
+        value = found[key]
+        if value == "~" or value.startswith("~/"):
+            value = str(home) + value[1:]
+        directory = Path(value)
+        if not directory.is_dir():
+            raise Refusal(f"{key} is not an existing directory: {directory} (from {config})")
+        directories.append(directory)
+    return RetroArchDirs(config, *directories)
+
+
+def find_esde_appdata(home, environ):
+    configured = environ.get("ESDE_APPDATA_DIR")
+    appdata = Path(configured) if configured else home / "ES-DE"
+    if not (appdata / "settings" / "es_settings.xml").is_file():
+        raise Refusal(f"no ES-DE application directory with settings/es_settings.xml at {appdata}")
+    return appdata
+
+
+def resolve_launch(home, path_env, custom_rules):
+    """Apply the bundled ES-DE Linux RETROARCH rules: first match wins."""
+    system_export = SYSTEM_FLATPAK_EXPORTS / FLATPAK_APP
+    user_export = home / ".local/share/flatpak/exports/bin" / FLATPAK_APP
+    emulator = None
+    for name in ("retroarch", FLATPAK_APP):
+        emulator = emulator or shutil.which(name, path=path_env)
+    for folder in ("Applications", "AppImages", ".local/share/applications",
+                   ".local/bin", "bin"):
+        pattern = os.path.join(glob.escape(str(home / folder)), "RetroArch-Linux*.AppImage")
+        emulator = emulator or next(iter(sorted(glob.glob(pattern))), None)
+    for export in (system_export, user_export):
+        emulator = emulator or (str(export) if export.exists() else None)
+
+    exports = [export for export in (system_export, user_export) if export.exists()]
+    if len(exports) != 1:
+        found = ", ".join(map(str, exports)) or "none"
+        raise Refusal("expected exactly one RetroArch Flatpak export at "
+                      f"{system_export} or {user_export}; found {found}")
+    if not os.path.samefile(emulator, exports[0]):
+        raise Refusal(f"ES-DE would launch {emulator} instead of the RetroArch Flatpak "
+                      f"{exports[0]}")
+
+    appimage_config = "RetroArch-Linux-x86_64.AppImage.home/.config/retroarch/cores"
+    core_dirs = [
+        home / ".config/retroarch/cores",
+        home / ".config/retroarch/libretro",
+        *(home / folder / appimage_config for folder in
+          ("Applications", ".local/share/applications", ".local/bin", "bin")),
+        home / ".var/app" / FLATPAK_APP / "config/retroarch/cores",
+        home / "snap/retroarch/common/.config/retroarch/cores",
+        home / "snap/retroarch/current/.config/retroarch/cores",
+        Path("/usr/lib/x86_64-linux-gnu/libretro"),
+        Path("/usr/lib64/libretro"),
+        Path("/usr/lib/libretro"),
+        Path("/run/current-system/sw/lib/retroarch/cores"),
+        home / ".nix-profile/lib/retroarch/cores",
+    ]
+    return Launch(Path(emulator), tuple(core_dirs))
+
+
+def launched_core_dir(launch, configured, core_sha256):
+    """The directory ES-DE takes the core from once it is in the configured one."""
+    target = os.path.realpath(configured)
+    searched = [os.path.realpath(directory) for directory in launch.core_dirs]
+    if target not in searched:
+        raise Refusal(f"ES-DE does not search the RetroArch core directory {configured}")
+    first = None
+    for directory in launch.core_dirs[:searched.index(target)]:
+        core = directory / CORE_NAME
+        if not core.exists():
+            continue
+        if file_digest(core) != core_sha256:
+            raise Refusal(f"ES-DE would launch a different core first: {core}")
+        first = first or directory
+    return first or configured
+
+
+# Preflight and apply
+
+def preflight(candidate, home, environ, replace):
+    """Check every destination without writing and return what would change."""
+    retroarch = read_retroarch_config(home)
+    appdata = find_esde_appdata(home, environ)
+    launch = resolve_launch(home, environ.get("PATH", ""), None)
+    core_dir = launched_core_dir(launch, retroarch.cores, candidate.core_sha256)
+    core_path = retroarch.cores / CORE_NAME
+    systems_path = appdata / "custom_systems" / "es_systems.xml"
+
+    for target in (core_path, systems_path):
+        if os.path.lexists(target.parent) and not target.parent.is_dir():
+            raise Refusal(f"not a directory: {target.parent}")
+        if os.path.lexists(target) and not stat.S_ISREG(os.lstat(target).st_mode):
+            raise Refusal(f"destination is a symbolic link or not a regular file: {target}")
+        if os.path.lexists(target):
+            raise Refusal(f"destination already exists: {target}")
+
+    changes = (
+        Change(core_path, candidate.core, 0o644, None, "core"),
+        Change(systems_path, candidate.template, 0o644, None, "systems"),
+    )
+    command = (template_command(candidate.template)
+               .replace("%EMULATOR_RETROARCH%", str(launch.emulator))
+               .replace("%CORE_RETROARCH%", str(core_dir)))
+    return Plan(candidate, home, dict(environ), replace, changes, appdata,
+                core_path, systems_path, command)
+
+
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def replace_file(target, data, mode, temp):
+    descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(descriptor, "wb") as output:
+        output.write(data)
+        output.flush()
+        os.fchmod(output.fileno(), mode)
+        os.fsync(output.fileno())
+    os.replace(temp, target)
+    sync_directory(target.parent)
+
+
+def missing_directories(directory):
+    """Directories that must be created, outermost first."""
+    missing = []
+    while not os.path.lexists(directory):
+        missing.append(directory)
+        directory = directory.parent
+    return missing[::-1]
+
+
+def write_journal(state_dir, journal):
+    temp = state_dir / "journal.json.tmp"
+    if os.path.lexists(temp):
+        os.unlink(temp)
+    data = (json.dumps(journal, indent=1) + "\n").encode()
+    replace_file(state_dir / "journal.json", data, 0o600, temp)
+
+
+def rollback(state_dir):
+    """Remove everything the journaled run added. Safe to repeat."""
+    journal_path = state_dir / "journal.json"
+    for temp in (state_dir / "journal.json.tmp",):
+        if os.path.lexists(temp):
+            os.unlink(temp)
+    if not journal_path.is_file():
+        return
+    journal = json.loads(read_bounded(journal_path, TEXT_LIMIT))
+    for entry in reversed(journal["entries"]):
+        target = Path(entry["target"])
+        if os.path.lexists(entry["temp"]):
+            os.unlink(entry["temp"])
+        if (not entry["existed"] and os.path.lexists(target)
+                and file_digest(target) == entry["new_sha256"]):
+            os.unlink(target)
+        for directory in reversed(entry["created_dirs"]):
+            if os.path.isdir(directory) and not os.listdir(directory):
+                os.rmdir(directory)
+    os.unlink(journal_path)
+
+
+def verify_installed(plan):
+    """Re-read what was written and resolve the launch a second time."""
+    for change in plan.changes:
+        if file_digest(change.target) != digest(change.data):
+            raise Refusal(f"written file does not read back: {change.target}")
+    launch = resolve_launch(plan.home, plan.environ.get("PATH", ""), None)
+    cores = read_retroarch_config(plan.home).cores
+    directory = launched_core_dir(launch, cores, plan.candidate.core_sha256)
+    if file_digest(directory / CORE_NAME) != plan.candidate.core_sha256:
+        raise Refusal("ES-DE would not launch the installed core")
+
+
+def apply_plan(plan, state_dir):
+    """Write the planned changes under a journal and return the applied plan."""
+    if not plan.changes:
+        return plan
+    for directory in missing_directories(state_dir):
+        os.mkdir(directory, 0o700)
+    os.chmod(state_dir, 0o700)
+    lock = os.open(state_dir / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refusal(f"another setup run is active (lock in {state_dir})") from None
+        journal_path = state_dir / "journal.json"
+        if os.path.lexists(journal_path):
+            raise Refusal(f"an unfinished setup run left its journal at {journal_path}")
+        plan = preflight(plan.candidate, plan.home, plan.environ, plan.replace)
+        transaction = (datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                       + "-" + os.urandom(4).hex())
+        journal = {"version": 1, "transaction": transaction, "status": "applying",
+                   "replace": plan.replace, "entries": []}
+        try:
+            for change in plan.changes:
+                target = change.target
+                temp = target.parent / f".{target.name}.ik-setup-{transaction}.tmp"
+                created = missing_directories(target.parent)
+                journal["entries"].append({
+                    "target": str(target), "existed": change.old_sha256 is not None,
+                    "mode": change.mode, "old_sha256": change.old_sha256,
+                    "new_sha256": digest(change.data), "backup": None, "temp": str(temp),
+                    "created_dirs": [str(directory) for directory in created]})
+                write_journal(state_dir, journal)
+                for directory in created:
+                    os.mkdir(directory, 0o755)
+                    sync_directory(directory.parent)
+                replace_file(target, change.data, change.mode, temp)
+            verify_installed(plan)
+            journal["status"] = "committed"
+            write_journal(state_dir, journal)
+        except BaseException as error:
+            try:
+                rollback(state_dir)
+            except BaseException as failure:
+                raise SetupFailed(f"Setup failed ({error!r}) and restoring also failed "
+                                  f"({failure!r}). The journal is at {journal_path}.") from failure
+            raise SetupFailed(f"Setup failed ({error}); all changes were restored.") from error
+        try:
+            os.unlink(journal_path)
+        except OSError as error:
+            print(f"Warning: installed, but could not remove {journal_path}: {error}",
+                  file=sys.stderr)
+    finally:
+        os.close(lock)
+    return plan
+
+
+# Command line
+
+def sha256_argument(value):
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        raise argparse.ArgumentTypeError("expected 64 hexadecimal characters")
+    return value
+
+
+def parse_arguments(argv):
+    parser = argparse.ArgumentParser(
+        description="Install a verified Impartialkid candidate for ES-DE and RetroArch Flatpak.",
+        epilog="Quit ES-DE and RetroArch first.")
+    parser.add_argument("archive", metavar="ARCHIVE",
+                        help="the downloaded .tar.gz, under its original name")
+    parser.add_argument("--sha256", required=True, metavar="HEX", type=sha256_argument,
+                        help="expected SHA-256 of the archive")
+    parser.add_argument("--replace", action="store_true",
+                        help="replace a competing core or Channel F entry")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    try:
+        arguments = parse_arguments(argv)
+    except SystemExit as exit_request:
+        return exit_request.code
+    try:
+        if os.geteuid() == 0:
+            raise Refusal("do not run setup as root; run it as the user who plays")
+        home = Path.home()
+        candidate = load_candidate(arguments.archive, arguments.sha256)
+        plan = preflight(candidate, home, os.environ, arguments.replace)
+        plan = apply_plan(plan, home / ".local" / "state" / "impartialkid-setup")
+    except (Refusal, OSError, UnicodeError) as error:
+        print(f"Refused: {error}. Nothing was changed.", file=sys.stderr)
+        return 1
+    except SetupFailed as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"Installed core: {plan.core_path}")
+    print(f"Core SHA-256: {plan.candidate.core_sha256}")
+    print(f"ES-DE custom systems: {plan.systems_path}")
+    print(f"ES-DE application directory assumed: {plan.appdata}")
+    print(f"Launch command: {plan.command}")
+    print("Restart ES-DE to load the entry.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

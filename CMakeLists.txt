@@ -239,10 +239,16 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/staged_diagnostic.cmake")
     set_tests_properties(staged_diagnostic PROPERTIES TIMEOUT 180)
 
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME setup_steam_deck
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/setup_steam_deck.py)
+    set_tests_properties(setup_steam_deck PROPERTIES TIMEOUT 120)
+
     set(IK_REQUIRED_TESTS
         channel_f_f8 channel_f_devices f8_reset_cart diagnostic_devices diagnostic_replay
         machine_rule_negative_control libretro_abi channel_f_no_content
-        production_media_refusal staged_diagnostic)
+        production_media_refusal staged_diagnostic setup_steam_deck)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         list(APPEND IK_REQUIRED_TESTS
             libfuturo_source libfuturo_relocated libfuturo_content_contract)
