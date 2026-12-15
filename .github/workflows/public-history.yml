@@ -99,7 +99,8 @@ jobs:
           docs/channel-f-ntsc.md
           docs/es-de-channelf.xml
           docs/steam-deck.md
-          lib/impartialkid_libretro.so'
+          lib/impartialkid_libretro.so
+          tools/setup-steam-deck.py'
           actual_payload="$(find "$root" -type f -printf '%P\n' | LC_ALL=C sort)"
           if [ "$actual_payload" != "$(printf '%s\n' "$expected_payload" | LC_ALL=C sort)" ]; then
             printf 'Candidate install inventory mismatch.\nExpected:\n%s\nActual:\n%s\n' \
@@ -183,7 +184,8 @@ jobs:
             "$root_name/docs/es-de-channelf.xml" \
             "$root_name/docs/steam-deck.md" \
             "$root_name/lib/impartialkid_libretro.so" \
-            "$root_name/manifest.json" > "$archive_members"
+            "$root_name/manifest.json" \
+            "$root_name/tools/setup-steam-deck.py" > "$archive_members"
           tar --create --gzip --file "$archive_path" --directory "$stage_parent" \
             --format=ustar --sort=name --mtime="@$source_epoch" \
             --owner=0 --group=0 --numeric-owner --no-recursion \
