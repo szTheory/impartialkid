@@ -1347,6 +1347,22 @@ class FaultSweepTests(RecoverySandbox):
         now = self.digests(home)
         return {name for name in now if now[name] != start[name]}
 
+    def state_listing(self, home):
+        """Everything setup keeps in its state directory, except the lock file."""
+        root = home / STATE
+        return sorted(path.relative_to(root).as_posix() for path in root.rglob("*")
+                      if path.relative_to(root).as_posix() != "lock") if root.exists() else []
+
+    def leftovers(self, home, restored):
+        """State that must not outlive a finished run: orphans, journals, temporary files.
+
+        Only backups kept for the owner after an installed --replace run may remain."""
+        allowed = re.compile(r"backups(/\d{8}T\d{6}Z-[0-9a-f]{8}(/(core|systems))?)?")
+        empty = home / STATE / "backups"  # the container may stay once it holds nothing
+        return [name for name in self.state_listing(home)
+                if not (name == "backups" and not any(empty.iterdir()))
+                and (restored or not allowed.fullmatch(name))]
+
     def sweep_failures(self, make, extra):
         """Raise OSError at call N for each N. Returns mismatching N and replaced targets."""
         argv = self.argv(*extra)
@@ -1370,6 +1386,12 @@ class FaultSweepTests(RecoverySandbox):
                 return mismatches, seen
             if not ((code != 0 and after == start) or (code == 0 and after == installed)):
                 mismatches.append(number)
+                continue
+            if self.leftovers(home, after == start):
+                # A journal kept after a finished run is cleaned by the next run.
+                code, output = run_tool(home, ["--recover"])
+                if code != 0 or snapshot(home) != after or self.leftovers(home, after == start):
+                    mismatches.append(number)
         self.fail(f"the sweep reached its bound of {self.BOUND} calls")
 
     def sweep_kills(self, make, extra):
@@ -1387,7 +1409,14 @@ class FaultSweepTests(RecoverySandbox):
             seen.update(self.replaced(home, digests))
             code, output = run_tool(home, ["--recover"])
             after = snapshot(home)
-            if code != 0 or after not in (start, installed):
+            if code != 0 or after not in (start, installed) \
+                    or self.leftovers(home, after == start):
+                mismatches.append(number)
+                continue
+            state = self.state_listing(home)
+            code, output = run_tool(home, ["--recover"])
+            if (code, "Nothing to recover." in output, snapshot(home), self.state_listing(home)) \
+                    != (0, True, after, state):
                 mismatches.append(number)
         self.fail(f"the sweep reached its bound of {self.BOUND} calls")
 
@@ -1427,6 +1456,20 @@ class FaultSweepTests(RecoverySandbox):
                     self.assertEqual(snapshot(home), start, number)
                 else:
                     self.fail("recovery sweep reached its bound")
+
+    def test_the_sweeps_detect_state_left_behind(self):
+        """Mutation check: an orphaned backup directory must show up as a mismatch."""
+        original = tool.rollback
+
+        def leaky(state_dir):
+            result = original(state_dir)
+            if result == "restored":
+                (state_dir / "backups" / "20260101T000000Z-0123abcd").mkdir(parents=True)
+            return result
+
+        with mock.patch.object(tool, "rollback", leaky):
+            mismatches, _ = self.sweep_kills(replace_home, ("--replace",))
+        self.assertTrue(mismatches, "leftover state must be caught")
 
     def test_the_sweeps_detect_a_broken_restore(self):
         with mock.patch.object(tool, "restore_backup", lambda entry: None):
