@@ -23,3 +23,91 @@ Full development and release checks should run from a public-only checkout
 with synthetic or rights-cleared inputs. An owner-local gameplay run is a
 separate manual check and can yield a minimized public regression without
 publishing the original content or log.
+
+## Rehearse promotion of a CI archive
+
+`tools/promote-rehearsal.py` rehearses promotion of a Linux x86-64 candidate
+archive that CI already built. It lives in the checkout, not in the archive. It
+needs an authenticated `gh` and network access, and it makes only read-only API
+requests. It never rebuilds, tags, releases or uploads anything. Publication
+needs separate authorization.
+
+Collect the inputs from a finished push run. The run page gives the run ID, the
+attempt and the ID of the candidate job's artifact. The verifier job reports the
+archive, core and container digests. `--describe-run RUN_ID` prints those
+values from the verifier job log as flag lines for copying. That output is a
+convenience, not verification: the rehearsal still checks every value against
+the run record and the downloaded bytes.
+
+    python3 -B tools/promote-rehearsal.py \
+      --artifact-id ARTIFACT_ID --run-id RUN_ID --run-attempt ATTEMPT \
+      --tag-target TAG_TARGET --archive-sha256 ARCHIVE_DIGEST \
+      --core-sha256 CORE_DIGEST [--container-sha256 CONTAINER_DIGEST] \
+      [--repo OWNER/NAME] [--stage-root DIR]
+
+The tag target is either a 40-hex commit, for a tag that does not exist yet, or
+a tag name. A tag name is resolved through the remote, never through the local
+checkout.
+
+Before anything is staged the script refuses on any of these:
+
+- the archive, core or container digest differs from the flag or the record
+- the manifest source commit differs from the run's head commit
+- the tag target differs from the run's head commit, or a named tag points
+  elsewhere
+- the workflow or run is not the expected one
+- the run attempt or its conclusion is not the expected successful push run
+- the artifact identity, expiry or fork origin is wrong
+- the archive members break the rules shared with the setup tool
+
+Exit 0 means staged or already staged. Exit 1 means a refusal or a failure, and
+nothing is left staged. Exit 2 means a usage error.
+
+A staged candidate goes under `.local/retail-boot/promotion/`, in a directory
+named after the archive. It holds the archive byte for byte, a `SHA256SUMS`
+file that works with `sha256sum --check`, and `provenance.json`, which is
+marked as a rehearsal and not published. Running the same command again
+reports that the candidate is already staged and changes nothing. A different
+archive at the same path is refused.
+
+The rehearsal adds identity and provenance proof. It does not repeat the ELF or
+ABI checks. The verifier job already ran those on the same bytes.
+
+## Retained owner-local boot and input checks
+
+`tools/check-retail-boot.py` checks the three standard cartridges against a
+pinned core. The cartridges and their identity are the sizes and CRC-32 values
+in the standard cart table of `src/host/libretro/channel_f_media.h`: Videocart 1
+(2048 bytes, `ff4768b0`), Video Whizball (3072 bytes, `65fdfe49`) and Pro
+Football (4096 bytes, `a1ae99be`). The firmware pair must also match its
+public CRC-32 values.
+
+Lay out the local media directory with `system/` holding `sl31253.rom` and
+`sl31254.rom`, and `carts/` holding `videocart-1.bin`, `video-whizball.bin` and
+`pro-football.bin`. Keep it under `.local/`. The core SHA-256 is a required
+argument with no default.
+
+    python3 -B tools/check-retail-boot.py --core FILE --sha256 DIGEST \
+      [--media DIR] [--title all|NAME] [--report DIR] [--frames N] [--observe]
+
+`--title` picks one cartridge, `--frames` sets the frame count (1 to 600),
+`--report` picks the report directory and `--observe` records measurements
+without asserting the bounds. Reports go under `.local/retail-boot/retail-checks/`
+and hold measurements only, never media bytes or pictures. The script loads the
+Linux x86-64 core natively, so run it on a Linux x86-64 host or in a Linux
+container, not on macOS.
+
+Video Whizball's first cartridge fetch and first mixed frame limits come from
+recorded qualification evidence. The other numeric limits are structural: they
+catch a boot that never fetches the cartridge, never draws, stops early or
+differs between cold launches, and they catch ignored scripted input where a
+response bound is calibrated. Record tighter calibrated bounds during live
+qualification with `--observe`.
+
+Public CI runs these scripts only against generated media and a generated
+identity table. A pass there does not show that the owner's cartridges boot.
+
+The Video Whizball frontend check in `docs/steam-deck.md` remains the
+RetroArch-level check. It now accepts `--reports DIR` to place its run
+directory somewhere other than the default under `.local/`. Owner media and
+reports stay under `.local/`.
