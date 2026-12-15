@@ -933,6 +933,92 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(digest, hashlib.sha256((final / name).read_bytes()).hexdigest())
 
 
+def only_for(fragment, real, error):
+    """Wrap an os function so it fails for paths holding fragment and passes through otherwise."""
+    def call(path, *args, **kwargs):
+        if fragment in os.fspath(path):
+            raise error
+        return real(path, *args, **kwargs)
+    return call
+
+
+class UndoAndCommitTests(unittest.TestCase):
+    def test_a_failed_cleanup_is_reported_and_does_not_claim_nothing_was_staged(self):
+        truth = Truth()
+        real_write = tool._write_new
+        calls = []
+
+        def second_write_fails(path, data):
+            calls.append(path)
+            if len(calls) == 2:
+                raise OSError(28, "injected disk full")
+            return real_write(path, data)
+
+        with Env() as env:
+            with mock.patch.object(tool, "_write_new", second_write_fails), \
+                    mock.patch.object(os, "unlink",
+                                      only_for(".partial-", os.unlink, PermissionError(13, "denied"))):
+                code, out, err = env.run(truth)
+            leftovers = [path.name for path in env.stage_root.iterdir()]
+        self.assertEqual(code, 1, err)
+        self.assertNotIn("Nothing was staged", err)
+        self.assertEqual(len(leftovers), 1)
+        self.assertTrue(leftovers[0].startswith(".partial-"))
+        self.assertIn(leftovers[0], err)
+        self.assertIn("remove", err)
+
+    def test_a_clean_undo_still_says_nothing_was_staged(self):
+        truth = Truth()
+        with Env() as env:
+            with mock.patch.object(tool, "_write_new", side_effect=OSError(28, "injected")):
+                code, out, err = env.run(truth)
+            self.assertEqual(list(env.stage_root.iterdir()), [])
+        self.assertEqual(code, 1)
+        self.assertIn("Nothing was staged", err)
+
+    def test_a_failed_root_sync_after_the_rename_keeps_the_staging_and_warns(self):
+        truth = Truth()
+        real_sync = tool._sync_directory
+
+        def root_sync_fails(path):
+            if pathlib.Path(path).name == "stage":
+                raise OSError(5, "injected sync failure")
+            return real_sync(path)
+
+        with Env() as env:
+            with mock.patch.object(tool, "_sync_directory", root_sync_fails):
+                code, out, err = env.run(truth)
+            final = env.stage_root / truth.stem
+            names = sorted(path.name for path in final.iterdir()) if final.is_dir() else None
+        self.assertEqual(code, 0, err)
+        self.assertEqual(names, sorted([truth.name, "SHA256SUMS", "provenance.json"]))
+        self.assertIn("Warning", err)
+        self.assertIn("Staged", out)
+
+    def test_stale_partial_directories_are_swept_before_staging(self):
+        truth = Truth()
+        with Env() as env:
+            stale = env.stage_root / ".partial-0123456789ab"
+            stale.mkdir()
+            (stale / "SHA256SUMS").write_text("left behind")
+            outside = env.scratch / "outside"
+            outside.mkdir()
+            (outside / "keep").write_text("keep")
+            (env.stage_root / ".partial-aaaaaaaaaaaa").symlink_to(outside)
+            unrelated = env.stage_root / ".partial-not-a-partial"
+            unrelated.mkdir()
+            code, out, err = env.run(truth)
+            names = sorted(path.name for path in env.stage_root.iterdir())
+            kept = (outside / "keep").read_text()
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(".partial-0123456789ab", err)
+        self.assertIn(".partial-aaaaaaaaaaaa", err)
+        self.assertNotIn(".partial-0123456789ab", names)
+        self.assertIn(".partial-aaaaaaaaaaaa", names)
+        self.assertIn(".partial-not-a-partial", names)
+        self.assertEqual(kept, "keep")
+
+
 def check_call_shape(call, repo):
     """A recorded gh call must be a plain read of one repository endpoint."""
     if not call or call[0] != "api" or len(call) < 2:
@@ -1043,6 +1129,15 @@ class FaultSweepTests(unittest.TestCase):
                         raise OSError(5, f"injected failure in {name}")
 
                 with instrumented(hook), self.subTest(call=failing, name=events[failing]):
+                    if failing == len(events) - 1 and events[failing] == "fsync":
+                        # The root sync after the rename: the staging stands, with a warning.
+                        with contextlib.redirect_stderr(io.StringIO()) as warned:
+                            final, written = tool.stage(record, archive, root)
+                        self.assertTrue(written)
+                        self.assertEqual(sorted(path.name for path in final.iterdir()),
+                                         sorted([truth.name, "SHA256SUMS", "provenance.json"]))
+                        self.assertIn("Warning", warned.getvalue())
+                        continue
                     with self.assertRaises(tool.StageFailed):
                         tool.stage(record, archive, root)
                     self.assertEqual(snapshot(base), before)
