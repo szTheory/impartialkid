@@ -60,8 +60,11 @@ Before anything is staged the script refuses on any of these:
 - the artifact identity, expiry or fork origin is wrong
 - the archive members break the rules shared with the setup tool
 
-Exit 0 means staged or already staged. Exit 1 means a refusal or a failure, and
-nothing is left staged. Exit 2 means a usage error.
+Exit 0 means staged or already staged. Exit 1 means a refusal or a failure.
+After a refusal nothing is staged. If a failed write cannot clean up after
+itself, the message names the leftover path to remove by hand. A later run
+sweeps stale `.partial-*` directories before it writes. Exit 2 means a usage
+error.
 
 A staged candidate goes under `.local/retail-boot/promotion/`, in a directory
 named after the archive. It holds the archive byte for byte, a `SHA256SUMS`
@@ -104,10 +107,18 @@ differs between cold launches, and they catch ignored scripted input where a
 response bound is calibrated. Record tighter calibrated bounds during live
 qualification with `--observe`.
 
+The check copies the pinned core into a private directory under `.local/`,
+confirms the copy hashes to the pin and loads that copy, so the bytes that were
+pinned are the bytes that run. While no title has a calibrated response bound,
+a pass prints `input: not asserted` for each title: the boot was checked and
+the scripted input was not judged.
+
 Public CI runs these scripts only against generated media and a generated
 identity table. A pass there does not show that the owner's cartridges boot.
 
 The Video Whizball frontend check in `docs/steam-deck.md` remains the
 RetroArch-level check. It now accepts `--reports DIR` to place its run
-directory somewhere other than the default under `.local/`. Owner media and
-reports stay under `.local/`.
+directory somewhere other than the default. Inside the checkout the directory
+must lie under `.local/` without symbolic links, and outside the checkout it
+must not resolve into the tree. Owner media and reports stay under `.local/` or
+outside the checkout.
