@@ -457,6 +457,34 @@ class RunThroughTests(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
+class InputAssertionReportingTests(unittest.TestCase):
+    def test_a_pass_says_when_input_was_not_asserted(self):
+        workspace = Workspace(self)
+        for title in workspace.titles.values():
+            title["bounds"]["response_required"] = False
+        code, out, err = workspace.run(title="videocart-1")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out.splitlines(), ["videocart-1: pass", "  input: not asserted"])
+
+    def test_a_pass_with_an_asserted_response_has_no_such_note(self):
+        workspace = Workspace(self)
+        code, out, err = workspace.run(title="videocart-1")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out.splitlines(), ["videocart-1: pass"])
+
+    def test_every_production_title_reports_input_as_not_asserted(self):
+        for name, title in CHECK.TITLES.items():
+            self.assertFalse(title["bounds"]["response_required"], name)
+
+    def test_frames_override_recomputes_the_response_window(self):
+        workspace = Workspace(self)
+        code, out, err = workspace.run("--observe", "--frames", "10", title="pro-football")
+        self.assertEqual((code, err), (0, ""), out)
+        bounds = json.loads(workspace.report_files()[0].read_text())["bounds"]
+        self.assertEqual((bounds["frames"], bounds["press_frame"], bounds["max_response_frames"]),
+                         (10, 5, 5))
+
+
 class BoundsTests(unittest.TestCase):
     @staticmethod
     def at_limit(bounds, size):
