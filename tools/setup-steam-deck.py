@@ -45,6 +45,8 @@ CORE_NAME = "impartialkid_libretro.so"
 CORE_LIBRARY_NAME = "Impartialkid Channel F"
 FLATPAK_APP = "org.libretro.RetroArch"
 SYSTEM_FLATPAK_EXPORTS = Path("/var/lib/flatpak/exports/bin")
+FIRMWARE_NAMES = ("sl31253.rom", "sl31254.rom")
+FIRMWARE_CRC32 = (0x04694ed9, 0x9c047ba3)
 
 
 class Refusal(Exception):
@@ -438,11 +440,40 @@ def launched_core_dir(launch, configured, core_sha256):
     return first or configured
 
 
+def check_firmware(system_dir):
+    """Describe every firmware problem in the pair, using the core's own wording."""
+    problems = []
+    for slot, name in enumerate(FIRMWARE_NAMES):
+        label = f"PSU {slot + 1} {name}"
+        path = system_dir / name
+        if not os.path.lexists(path):
+            problems.append(label + " is missing from the system directory")
+            continue
+        try:
+            if not path.is_file():
+                raise OSError("not a regular file")
+            with open(path, "rb") as stream:
+                data = stream.read(1025)
+        except OSError:
+            problems.append(label + " could not be read")
+            continue
+        if len(data) < 1024:
+            problems.append(label + " is shorter than 1024 bytes")
+        elif len(data) > 1024:
+            problems.append(label + " has extra bytes")
+        elif zlib.crc32(data) != FIRMWARE_CRC32[slot]:
+            problems.append(label + " identity mismatch; provide the documented 1 KiB firmware")
+    return problems
+
+
 # Preflight and apply
 
 def preflight(candidate, home, environ, replace):
     """Check every destination without writing and return what would change."""
     retroarch = read_retroarch_config(home)
+    problems = check_firmware(retroarch.system)
+    if problems:
+        raise Refusal(f"firmware problems in {retroarch.system}: " + "; ".join(problems))
     appdata = find_esde_appdata(home, environ)
     launch = resolve_launch(home, environ.get("PATH", ""), read_find_rules(appdata, home))
     core_dir = launched_core_dir(launch, retroarch.cores, candidate.core_sha256)
