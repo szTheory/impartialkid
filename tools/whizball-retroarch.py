@@ -10,8 +10,6 @@ import sys
 import time
 import zlib
 
-from PIL import Image, ImageGrab
-
 
 def check_inputs(candidate, expected, media):
     if hashlib.sha256(candidate.read_bytes()).hexdigest() != expected:
@@ -98,6 +96,8 @@ def viewport(pid):
 
 
 def screen_kind(image):
+    from PIL import Image
+
     # Compare the geometry and glyph columns. FreeChaF has different crop and colors.
     width, height = 204, 144
     pixels = image.convert("RGB").resize((width, height), Image.Resampling.NEAREST).load()
@@ -132,6 +132,8 @@ def screen_kind(image):
 
 
 def wait_screen(process, expected, capture):
+    from PIL import ImageGrab
+
     deadline = time.monotonic() + 15
     last_frame = None
     previous_match = None
@@ -198,6 +200,8 @@ def launch(directory, label, core, cart, config, env):
 
 
 def main():
+    from PIL import Image
+
     report, candidate, digest, reference, psu1, psu2, cart = sys.argv[1:]
     report, candidate, reference, psu1, psu2, cart = (
         Path(value).resolve() for value in (report, candidate, reference, psu1, psu2, cart)

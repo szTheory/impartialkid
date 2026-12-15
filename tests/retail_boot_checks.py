@@ -12,6 +12,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import contextlib
 import hashlib
 import io
@@ -518,6 +519,159 @@ class BoundsTests(unittest.TestCase):
         self.assertFalse([v for v in optional if "input response" in v])
         far = {**observed, "response_frames": 10 ** 6}
         self.assertEqual(CHECK.evaluate(far, {**bounds, "response_required": False}), [])
+
+
+WHIZBALL_PATH = ROOT / "tools" / "whizball-retroarch.py"
+WHIZBALL_SCRIPT = ROOT / "tools" / "check-whizball.sh"
+
+
+@contextlib.contextmanager
+def image_library_blocked():
+    saved = {name: sys.modules.get(name) for name in ("PIL", "PIL.Image", "PIL.ImageGrab")}
+    try:
+        for name in saved:
+            sys.modules[name] = None
+        yield
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+def load_whizball():
+    saved = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        with image_library_blocked():
+            return load_tool("whizball-retroarch.py", "whizball_retroarch_under_test")
+    finally:
+        sys.dont_write_bytecode = saved
+
+
+class WhizballTests(unittest.TestCase):
+    CART_CRC = 0x65FDFE49
+
+    def media(self):
+        temp = tempfile.TemporaryDirectory(prefix="whizball-test-")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        files = {
+            "psu1": forge_crc((b"psu-one" * 20).ljust(1020, b"\1"), 0x04694ED9),
+            "psu2": forge_crc((b"psu-two" * 20).ljust(1020, b"\1"), 0x9C047BA3),
+            "cart": forge_crc((b"cart" * 100).ljust(3068, b"\1"), self.CART_CRC),
+        }
+        paths = {}
+        for name, data in files.items():
+            paths[name] = root / f"{name}.bin"
+            paths[name].write_bytes(data)
+        core = root / "core.so"
+        core.write_bytes(b"generated core")
+        return root, paths, core, hashlib.sha256(core.read_bytes()).hexdigest()
+
+    def test_runner_imports_without_the_image_library(self):
+        tree = ast.parse(WHIZBALL_PATH.read_text())
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                self.assertNotIn("PIL", [a.name.split(".")[0] for a in node.names])
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotEqual((node.module or "").split(".")[0], "PIL")
+        module = load_whizball()
+        self.addCleanup(sys.modules.pop, "whizball_retroarch_under_test", None)
+        self.assertTrue(callable(module.check_inputs))
+
+    def test_input_pins_equal_the_public_header(self):
+        module = load_whizball()
+        self.addCleanup(sys.modules.pop, "whizball_retroarch_under_test", None)
+        root, paths, core, digest = self.media()
+        media = (paths["psu1"], paths["psu2"], paths["cart"])
+        module.check_inputs(core, digest, media)
+        with self.assertRaisesRegex(ValueError, "Candidate SHA-256 mismatch"):
+            module.check_inputs(core, "0" * 64, media)
+        for index in range(3):
+            original = media[index].read_bytes()
+            for bad in (original[:-1], original + b"\0",
+                        original[:5] + bytes([original[5] ^ 1]) + original[6:]):
+                media[index].write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, "Size or CRC mismatch"):
+                    module.check_inputs(core, digest, media)
+            media[index].write_bytes(original)
+        header = (ROOT / "src/host/libretro/channel_f_media.h").read_text().lower()
+        for crc in ("0x04694ed9", "0x9c047ba3", "0x65fdfe49"):
+            self.assertIn(crc, header)
+
+    def test_profile_is_isolated(self):
+        module = load_whizball()
+        self.addCleanup(sys.modules.pop, "whizball_retroarch_under_test", None)
+        root, paths, _, _ = self.media()
+        target = root / "profile"
+        config, env = module.profile(target, (paths["psu1"], paths["psu2"]))
+        text = config.read_text()
+        for key in ("savefile_directory", "savestate_directory", "system_directory"):
+            match = re.search(rf'^{key} = "([^"]+)"$', text, re.M)
+            self.assertTrue(match and Path(match.group(1)).parent == target, key)
+        for name in ("saves", "states", "playlists", "remaps", "overrides"):
+            self.assertEqual(list((target / name).iterdir()), [])
+        for index in (31253, 31254):
+            for suffix in ("rom", "bin"):
+                self.assertTrue((target / "system" / f"sl{index}.{suffix}").is_symlink())
+        self.assertEqual(env["HOME"], str(target))
+
+    def wrapper(self, *args, path=None):
+        env = dict(os.environ)
+        if path:
+            env["PATH"] = f"{path}{os.pathsep}{env['PATH']}"
+        return subprocess.run(["bash", str(WHIZBALL_SCRIPT), *args], capture_output=True,
+                              text=True, env=env, timeout=25)
+
+    def test_wrapper_argument_handling(self):
+        root, paths, core, digest = self.media()
+        layout = root / "layout"
+        (layout / "system").mkdir(parents=True)
+        (layout / "carts").mkdir()
+        (layout / "system" / "sl31253.rom").write_bytes(paths["psu1"].read_bytes())
+        (layout / "system" / "sl31254.rom").write_bytes(paths["psu2"].read_bytes())
+        reports = root / "reports"
+        args = ["--core", str(core), "--sha256", digest, "--media", str(layout),
+                "--reports", str(reports)]
+        missing = self.wrapper(*args)
+        self.assertEqual(missing.returncode, 1, missing.stderr)
+        self.assertIn("Missing input", missing.stderr)
+        self.assertFalse(reports.exists())
+        (layout / "carts" / "video-whizball.bin").write_bytes(paths["cart"].read_bytes())
+        bad = self.wrapper("--core", str(core), "--sha256", "XYZ", "--media", str(layout),
+                           "--reports", str(reports))
+        self.assertEqual(bad.returncode, 2)
+        self.assertFalse(reports.exists())
+        unknown = self.wrapper("--bogus")
+        self.assertEqual(unknown.returncode, 2)
+        self.assertIn("--reports", unknown.stderr)
+
+    def test_wrapper_writes_its_run_directory_under_the_override(self):
+        root, paths, core, digest = self.media()
+        layout = root / "layout"
+        (layout / "system").mkdir(parents=True)
+        (layout / "carts").mkdir()
+        (layout / "system" / "sl31253.rom").write_bytes(paths["psu1"].read_bytes())
+        (layout / "system" / "sl31254.rom").write_bytes(paths["psu2"].read_bytes())
+        (layout / "carts" / "video-whizball.bin").write_bytes(paths["cart"].read_bytes())
+        stubs = root / "stubs"
+        stubs.mkdir()
+        stub = stubs / "docker"
+        stub.write_text("#!/bin/sh\nexit 1\n")
+        stub.chmod(0o755)
+        default = ROOT / ".local" / "retail-boot" / "whizball-checks"
+        before = sorted(p.name for p in default.iterdir()) if default.exists() else None
+        reports = root / "reports"
+        result = self.wrapper("--container", "--core", str(core), "--sha256", digest,
+                              "--media", str(layout), "--reports", str(reports), path=str(stubs))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        runs = list(reports.glob("run.*"))
+        self.assertEqual(len(runs), 1)
+        self.assertTrue((runs[0] / "image.log").exists())
+        after = sorted(p.name for p in default.iterdir()) if default.exists() else None
+        self.assertEqual(before, after)
 
 
 def main():
