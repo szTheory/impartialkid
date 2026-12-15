@@ -36,6 +36,32 @@ for file in "$core" "$psu1" "$psu2" "$cart"; do
 done
 [[ "$sha256" =~ ^[a-f0-9]{64}$ ]] || { printf 'Expected a lowercase SHA-256 digest.\n' >&2; exit 2; }
 
+# The run directory holds private owner captures and logs. Inside the checkout it must
+# lie under .local without symbolic links; outside the checkout it must not resolve into it.
+confine='
+import os, sys
+root = os.path.abspath(sys.argv[1])
+path = os.path.abspath(sys.argv[2])
+real_root, real_path = os.path.realpath(root), os.path.realpath(path)
+local = os.path.join(real_root, ".local")
+def inside(base, target):
+    return os.path.commonpath([base, target]) == base
+if inside(root, path):
+    parts = os.path.relpath(path, root).split(os.sep)
+    if parts[0] != ".local" or len(parts) < 2:
+        sys.exit("--reports must lie under .local of the checkout or outside the checkout")
+    walk = root
+    for part in parts:
+        walk = os.path.join(walk, part)
+        if os.path.islink(walk):
+            sys.exit("--reports passes through a symbolic link")
+elif inside(real_root, real_path) and not (inside(local, real_path) and real_path != local):
+    sys.exit("--reports resolves into the checkout outside .local")
+'
+if [[ -n "$reports" ]]; then
+    python3 -B -c "$confine" "$root" "$reports" || exit 2
+fi
+
 runner="$root/tools/whizball-retroarch.py"
 umask 077
 reports=${reports:-"$root/.local/retail-boot/whizball-checks"}

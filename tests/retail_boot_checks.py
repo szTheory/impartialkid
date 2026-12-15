@@ -824,6 +824,69 @@ class WhizballTests(unittest.TestCase):
         self.assertEqual(before, after)
 
 
+    def checkout_copy(self):
+        """A throwaway checkout holding a copy of the wrapper, so confinement is judged there."""
+        root, paths, core, digest = self.media()
+        checkout = root / "checkout"
+        (checkout / "tools").mkdir(parents=True)
+        (checkout / ".local").mkdir()
+        for name in ("check-whizball.sh", "whizball-retroarch.py", "whizball-retroarch.Dockerfile"):
+            (checkout / "tools" / name).write_bytes((ROOT / "tools" / name).read_bytes())
+        layout = root / "layout"
+        (layout / "system").mkdir(parents=True)
+        (layout / "carts").mkdir()
+        (layout / "system" / "sl31253.rom").write_bytes(paths["psu1"].read_bytes())
+        (layout / "system" / "sl31254.rom").write_bytes(paths["psu2"].read_bytes())
+        (layout / "carts" / "video-whizball.bin").write_bytes(paths["cart"].read_bytes())
+        stubs = root / "stubs"
+        stubs.mkdir()
+        (stubs / "docker").write_text("#!/bin/sh\nexit 1\n")
+        (stubs / "docker").chmod(0o755)
+
+        def run(reports):
+            env = dict(os.environ, PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
+            return subprocess.run(
+                ["bash", str(checkout / "tools" / "check-whizball.sh"), "--container",
+                 "--core", str(core), "--sha256", digest, "--media", str(layout),
+                 "--reports", str(reports)],
+                capture_output=True, text=True, env=env, timeout=25)
+        return root, checkout, run
+
+    def test_reports_inside_local_are_accepted(self):
+        _, checkout, run = self.checkout_copy()
+        reports = checkout / ".local" / "somewhere" / "reports"
+        result = run(reports)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(len(list(reports.glob("run.*"))), 1)
+
+    def test_reports_inside_the_checkout_but_outside_local_are_refused(self):
+        _, checkout, run = self.checkout_copy()
+        for label, relative in (("tracked tree", "docs/reports"), ("checkout root", "reports"),
+                                ("local itself", ".local"), ("dot dot escape", ".local/../docs/x")):
+            with self.subTest(label):
+                result = run(checkout / relative)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("--reports", result.stderr)
+                self.assertFalse((checkout / "docs").exists())
+                self.assertFalse((checkout / "reports").exists())
+                self.assertEqual(list((checkout / ".local").iterdir()), [])
+
+    def test_reports_through_a_symbolic_link_are_refused(self):
+        root, checkout, run = self.checkout_copy()
+        elsewhere = root / "elsewhere"
+        elsewhere.mkdir()
+        (checkout / ".local" / "link").symlink_to(elsewhere)
+        result = run(checkout / ".local" / "link" / "out")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        (checkout / "docs").mkdir()
+        (root / "outer").mkdir()
+        (root / "outer" / "into-checkout").symlink_to(checkout / "docs")
+        result = run(root / "outer" / "into-checkout" / "out")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(list((checkout / "docs").iterdir()), [])
+
+
 def main():
     global CORE
     CORE = sys.argv.pop(1)
