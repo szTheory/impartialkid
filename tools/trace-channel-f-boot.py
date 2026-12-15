@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Trace a bounded, no-input Channel F boot through an existing core's native API."""
+"""Trace a bounded, no-input Channel F boot through an existing core's native API.
+
+The command line always runs with no input. Library callers can pass a mapping
+of frame number to (panel, right hand, left hand) pressed masks to trace() to
+script input for generated media.
+"""
 
 import argparse
 import ctypes as c
@@ -33,6 +38,10 @@ class Run(c.Structure):
         ("pc", c.c_uint16), ("pc1", c.c_uint16),
         ("dc0", c.c_uint16), ("dc1", c.c_uint16),
     ]
+
+
+class Input(c.Structure):
+    _fields_ = [("panel", c.c_uint8), ("right_hand", c.c_uint8), ("left_hand", c.c_uint8)]
 
 
 class Video(c.Structure):
@@ -78,6 +87,7 @@ def bind(core):
         ("load_channel_f", [c.c_void_p, c.POINTER(Media)], c.c_int),
         ("cold_reset", [c.c_void_p], c.c_int),
         ("run", [c.c_void_p, c.c_uint64, c.POINTER(Run)], c.c_int),
+        ("set_channel_f_input", [c.c_void_p, c.POINTER(Input)], c.c_int),
         ("video", [c.c_void_p, c.c_void_p, c.c_size_t, c.POINTER(Video)], c.c_int),
         ("destroy", [c.c_void_p], None),
     ):
@@ -117,7 +127,7 @@ def save_frame(directory, number, info, pixels, prefix="frame"):
         output.write(pixels)
 
 
-def trace(core, images, frame_limit, capture_dir, capture_prefix="frame"):
+def trace(core, images, frame_limit, capture_dir, capture_prefix="frame", inputs=None):
     library = bind(core)
     buffers = [c.create_string_buffer(image) for image in images]
     media = Media(*(Span(c.addressof(buffer) if image else None, len(image))
@@ -136,6 +146,10 @@ def trace(core, images, frame_limit, capture_dir, capture_prefix="frame"):
         cycles = 0
         frame_hashes = []
         for number in range(1, frame_limit + 1):
+            if inputs is not None and number in inputs:
+                pressed = Input(*inputs[number])
+                if library.ik_machine_set_channel_f_input(machine, c.byref(pressed)) != 0:
+                    raise ValueError("native input delivery failed")
             run = Run()
             if library.ik_machine_run(machine, 100000, c.byref(run)) != 0:
                 raise ValueError("native run failed")
