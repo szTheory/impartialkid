@@ -56,6 +56,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Refresh the Ubuntu 22.04 candidate compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --only-upgrade gcc-11
       - name: Build and assemble the fixed Linux candidate
         id: package
         shell: bash
