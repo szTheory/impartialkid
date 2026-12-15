@@ -1275,6 +1275,126 @@ class CraftedJournalTests(RecoverySandbox):
                 self.assertTrue((self.home / STATE / "journal.json").is_file())
 
 
+class FaultSweepTests(RecoverySandbox):
+    """A failure or a kill at every mutating call ends in one of two whole states."""
+    BOUND = 200
+
+    def targets(self, home):
+        return {"core": home / CORE, "systems": home / SYSTEMS_XML}
+
+    def digests(self, home):
+        return {name: sha256(path.read_bytes()) if path.is_file() else None
+                for name, path in self.targets(home).items()}
+
+    def replaced(self, home, start):
+        now = self.digests(home)
+        return {name for name in now if now[name] != start[name]}
+
+    def sweep_failures(self, make, extra):
+        """Raise OSError at call N for each N. Returns mismatching N and replaced targets."""
+        argv = self.argv(*extra)
+        installed = installed_snapshot(self.tmp, make, argv)
+        mismatches, seen = [], set()
+        for number in range(1, self.BOUND + 1):
+            home = make(self.tmp)
+            start, digests = snapshot(home), self.digests(home)
+            calls = [0]
+
+            def hook(name, args):
+                calls[0] += 1
+                if calls[0] == number:
+                    seen.update(self.replaced(home, digests))
+                    raise OSError("injected failure")
+
+            code, output = run_tool(home, argv, hook=hook)
+            after = snapshot(home)
+            if calls[0] < number:
+                self.assertEqual((code, after), (0, installed), output)
+                return mismatches, seen
+            if not ((code != 0 and after == start) or (code == 0 and after == installed)):
+                mismatches.append(number)
+        self.fail(f"the sweep reached its bound of {self.BOUND} calls")
+
+    def sweep_kills(self, make, extra):
+        """SIGKILL before call N, then --recover. Returns mismatching N and replaced targets."""
+        argv = self.argv(*extra)
+        installed = installed_snapshot(self.tmp, make, argv)
+        mismatches, seen = [], set()
+        for number in range(1, self.BOUND + 1):
+            home = make(self.tmp)
+            start, digests = snapshot(home), self.digests(home)
+            code, output, calls = drive(home, argv, kill_at=number)
+            if code != -signal.SIGKILL:
+                self.assertEqual((code, snapshot(home)), (0, installed), output)
+                return mismatches, seen
+            seen.update(self.replaced(home, digests))
+            code, output = run_tool(home, ["--recover"])
+            after = snapshot(home)
+            if code != 0 or after not in (start, installed):
+                mismatches.append(number)
+        self.fail(f"the sweep reached its bound of {self.BOUND} calls")
+
+    def assert_clean(self, result):
+        mismatches, seen = result
+        self.assertEqual(mismatches, [])
+        self.assertEqual(seen, {"core", "systems"})
+
+    def test_failure_at_every_call_leaves_a_whole_state_on_a_clean_tree(self):
+        self.assert_clean(self.sweep_failures(clean_home, ()))
+
+    def test_failure_at_every_call_leaves_a_whole_state_when_replacing(self):
+        self.assert_clean(self.sweep_failures(replace_home, ("--replace",)))
+
+    def test_kill_at_every_call_recovers_to_a_whole_state_on_a_clean_tree(self):
+        self.assert_clean(self.sweep_kills(clean_home, ()))
+
+    def test_kill_at_every_call_recovers_to_a_whole_state_when_replacing(self):
+        self.assert_clean(self.sweep_kills(replace_home, ("--replace",)))
+
+    def test_killing_recovery_itself_still_ends_in_the_starting_tree(self):
+        for make, extra in ((clean_home, ()), (replace_home, ("--replace",))):
+            with self.subTest(make.__name__):
+                home, start = self.killed(make, extra)
+                saved = self.tmp / ("saved-" + make.__name__)
+                shutil.copytree(home, saved, symlinks=True)
+                for number in range(1, self.BOUND + 1):
+                    shutil.rmtree(home)
+                    shutil.copytree(saved, home, symlinks=True)
+                    code, output, _ = drive(home, ["--recover"], kill_at=number)
+                    if code != -signal.SIGKILL:
+                        self.assertEqual(code, 0, output)
+                        self.assertEqual(snapshot(home), start)
+                        break
+                    code, output = run_tool(home, ["--recover"])
+                    self.assertEqual(code, 0, output)
+                    self.assertEqual(snapshot(home), start, number)
+                else:
+                    self.fail("recovery sweep reached its bound")
+
+    def test_the_sweeps_detect_a_broken_restore(self):
+        with mock.patch.object(tool, "restore_backup", lambda entry: None):
+            mismatches, _ = self.sweep_failures(replace_home, ("--replace",))
+        self.assertTrue(mismatches, "a restore that does nothing must be caught")
+
+    def test_failure_after_the_commit_record_keeps_the_installation(self):
+        """Regression: a failure once the journal said committed was rolled forward as a failure."""
+        home = replace_home(self.tmp)
+        committed = first_call(profile(replace_home(self.tmp), self.argv("--replace")),
+                               lambda state: state["status"] == "committed")
+        calls = [0]
+
+        def hook(name, args):
+            calls[0] += 1
+            if calls[0] == committed:
+                raise OSError("injected failure")
+
+        code, output = run_tool(home, self.argv("--replace"), hook=hook)
+        self.assertEqual(code, 0, output)
+        self.assertIn("installed", output.lower())
+        self.assertEqual(snapshot(home),
+                         installed_snapshot(self.tmp, replace_home, self.argv("--replace")))
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--driver"]:
         sys.exit(driver(json.loads(sys.argv[2])))

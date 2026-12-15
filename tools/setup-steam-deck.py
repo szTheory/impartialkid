@@ -962,7 +962,10 @@ def apply_plan(plan, state_dir):
         write_journal(state_dir, journal)
     except BaseException as error:
         try:
-            recover(state_dir)
+            if recover(state_dir) == "cleaned":
+                # The failure came after the commit record was written: the pair is whole.
+                print(f"Warning: installed, but finishing up failed ({error}).", file=sys.stderr)
+                return plan, kept
             with signal_handlers(signal.SIG_IGN, SIGNALS):
                 remove_transaction_backups(state_dir, transaction)
         except IncompleteRollback:
