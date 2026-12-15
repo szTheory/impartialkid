@@ -117,6 +117,30 @@ The local template check can be run from the project checkout:
 
     ./tools/check-linux-candidate.sh --check-es-de-template docs/es-de-channelf.xml
 
+## Run the owner-local Video Whizball check
+
+Run `tools/check-whizball.sh` from the source checkout with the owner-local
+NTSC firmware pair and Video Whizball cart in `.local/deck-retail-comparison/`
+and the retained Court Fix core in `.local/retail-boot/candidates/`. Use
+`--core FILE --sha256 DIGEST` to exercise a later pinned candidate and
+`--media DIR` for a different local media directory with the same layout.
+
+The check exercises the reference and candidate through RetroArch on a
+virtual display. It looks for the red court, presses RetroPad B to check
+the settings transition, verifies clean exit at the frame limit, and
+repeats the candidate launch. It stores screenshots, logs, and separate
+frontend profiles under `.local/retail-boot/whizball-checks/`. Those profiles
+isolate controller settings, remaps, playlists, saves, and states from the
+regular installation.
+
+On x86-64 Linux with RetroArch installed, the command uses that installation,
+Xvfb, xdotool, Python with Pillow, and the installed FreeChaF core. Supply
+`--reference FILE` if the reference is outside the standard Debian core
+directory. On macOS the Linux ELF requires a Linux runtime. The command runs
+Debian's pinned RetroArch package and a pinned FreeChaF build in an offline
+test container. Docker downloads the build dependencies before any owner
+media is mounted.
+
 ## Qualification notes
 
 Tie every host result to the same source commit, run attempt, artifact ID,

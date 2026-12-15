@@ -251,7 +251,13 @@ static uint8_t read_port(ik_machine *machine, uint8_t port)
         if ((machine->port_latches[0] & 0x40u) == 0u) {
             external = port == 1u ? machine->channel_f_input.right_hand_pressed :
                        machine->channel_f_input.left_hand_pressed;
+        } else if (port == 4u) {
+            /* The gated left-hand lines leave only the column latch visible. */
+            external = 0xffu;
         }
+    } else if (machine->original_profile && port == 5u) {
+        /* Port 5 has no controller input. Reads return the row and tone latch. */
+        external = 0xffu;
     } else if (port == 1u) {
         /* Six normalized host lines feed real port-1 input pins. */
         external = machine->input_pressed;

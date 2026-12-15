@@ -893,6 +893,71 @@ static int test_indirect_cart_boot_draws(void)
     return ok || fail("firmware indirect cart entry did not draw its first-frame pixel", 0x0du);
 }
 
+static int test_media_load_and_rejected_replacement(int with_cart)
+{
+    uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE] = {
+        0x29u, 0x04u, 0x00u        /* JMP into PSU 2. */
+    };
+    uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE] = {
+        0x20u, 0xa5u, 0x50u,      /* Mark PSU 2 in scratchpad register 0. */
+        0x2au, 0x08u, 0x00u, 0x16u, 0x25u, 0xffu, /* Compare cart byte to idle. */
+        0x84u, 0x04u,             /* If idle, branch to the PSU 2 loop. */
+        0x29u, 0x08u, 0x00u,      /* Otherwise execute the cartridge. */
+        0x90u, 0xffu
+    };
+    uint8_t cart[] = {
+        0x20u, 0x5au, 0x51u,      /* Mark cart in scratchpad register 1. */
+        0x90u, 0xffu
+    };
+    const ik_channel_f_media media = {
+        {psu1, sizeof(psu1)}, {psu2, sizeof(psu2)},
+        {with_cart ? cart : NULL, with_cart ? sizeof(cart) : 0u}
+    };
+    const ik_channel_f_media bad_replacements[] = {
+        {{NULL, 0u}, media.psu2, media.cart},
+        {media.psu1, {psu2, sizeof(psu2) - 1u}, media.cart},
+        {media.psu1, media.psu2, {NULL, 1u}}
+    };
+    ik_machine *machine = NULL;
+    ik_run_result result;
+    ik_snapshot snapshot;
+    size_t index;
+    const char *failure = NULL;
+
+    if (ik_machine_create(&machine, (ik_allocator){0}) != IK_STATUS_OK ||
+        ik_machine_load_channel_f(machine, &media) != IK_STATUS_OK ||
+        ik_machine_cold_reset(machine) != IK_STATUS_OK) {
+        failure = "original-profile media setup failed";
+        goto done;
+    }
+    memset(psu1, 0xff, sizeof(psu1));
+    memset(psu2, 0xff, sizeof(psu2));
+    memset(cart, 0xff, sizeof(cart));
+    if (!run_exact(machine, UINT64_C(100000), &result) || !result.frame_completed ||
+        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
+        snapshot.scratchpad[0] != 0xa5u ||
+        snapshot.scratchpad[1] != (with_cart ? 0x5au : 0u)) {
+        failure = "guest did not execute from its copied firmware and optional cart";
+        goto done;
+    }
+    for (index = 0u; index < sizeof(bad_replacements) / sizeof(bad_replacements[0]); ++index) {
+        if (ik_machine_load_channel_f(machine, &bad_replacements[index]) != IK_STATUS_INVALID_IMAGE) {
+            failure = "malformed replacement media was accepted";
+            goto done;
+        }
+    }
+    if (!run_exact(machine, UINT64_C(100000), &result) || !result.frame_completed ||
+        ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
+        snapshot.scratchpad[0] != 0xa5u ||
+        snapshot.scratchpad[1] != (with_cart ? 0x5au : 0u)) {
+        failure = "rejected replacement did not preserve the running guest";
+    }
+
+done:
+    ik_machine_destroy(machine);
+    return failure == NULL || fail(failure, 0u);
+}
+
 static int test_video_palette_crop_and_write_strobe(void)
 {
     static const uint8_t white[3] = {255u, 255u, 255u};
@@ -966,6 +1031,39 @@ static int test_video_palette_crop_and_write_strobe(void)
         ik_machine_destroy(machine);
     }
     return 1;
+}
+
+static int test_original_video_port_readback(void)
+{
+    static const uint8_t program[] = {
+        0xa5u, 0x52u,                 /* Save port 5's reset latch. */
+        0x20u, 0x40u, 0xb0u,          /* Gate the left hand during drawing. */
+        0x20u, 0xfau, 0xb4u,          /* Set column 5. */
+        0x20u, 0xf9u, 0xb5u,          /* Set row 6. */
+        0xa4u, 0x50u, 0xa5u, 0x51u,   /* Save both coordinate latches. */
+        0x26u, 0x05u, 0x53u,          /* Long IN reads the same row latch. */
+        0x20u, 0x40u, 0xb1u,          /* Set raw pixel value 2. */
+        0x40u, 0xb4u, 0x41u, 0xb5u,   /* Restore column and row. */
+        0x20u, 0x60u, 0xb0u, 0x90u, 0xffu
+    };
+    const ik_channel_f_input input = {0u, 0u, 0xffu};
+    ik_machine *machine = NULL;
+    ik_run_result result;
+    ik_snapshot snapshot;
+    uint8_t pixel;
+    int ok;
+
+    if (!make_program_machine(program, sizeof(program), 0x03ffu, 0u, &machine)) {
+        return 0;
+    }
+    ok = ik_machine_set_channel_f_input(machine, &input) == IK_STATUS_OK &&
+        run_exact(machine, UINT64_C(100000), &result) && result.frame_completed &&
+        ik_machine_snapshot(machine, &snapshot) == IK_STATUS_OK &&
+        snapshot.scratchpad[0] == 0xfau && snapshot.scratchpad[1] == 0xf9u &&
+        snapshot.scratchpad[2] == 0u && snapshot.scratchpad[3] == 0xf9u &&
+        ik_machine_vram_read(machine, 5u, 6u, &pixel) == IK_STATUS_OK && pixel == 2u;
+    ik_machine_destroy(machine);
+    return ok || fail("video coordinate readback did not preserve the plotted cell", 0xa5u);
 }
 
 static int test_original_input_ports(void)
@@ -1058,9 +1156,9 @@ static int test_original_input_ports(void)
         ik_machine_set_channel_f_input(machine, &input) != IK_STATUS_OK ||
         !run_exact(machine, 106u, &result) ||
         ik_machine_snapshot(machine, &snapshot) != IK_STATUS_OK ||
-        snapshot.scratchpad[0] != 0xffu || snapshot.scratchpad[1] != 0xffu) {
+        snapshot.scratchpad[0] != 0xffu || snapshot.scratchpad[1] != 0u) {
         if (machine != NULL) ik_machine_destroy(machine);
-        return fail("controller data-enable pin did not gate both hands", 0x40u);
+        return fail("gated controller reads did not preserve the port 4 latch", 0x40u);
     }
     ik_machine_destroy(machine);
 
@@ -1322,14 +1420,18 @@ int main(int argc, char **argv)
         return test_indirect_cart_boot_draws() ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     if (argc == 2 && strcmp(argv[1], "--devices") == 0) {
-        if (!test_video_palette_crop_and_write_strobe() ||
+        if (!test_original_video_port_readback() ||
+            !test_video_palette_crop_and_write_strobe() ||
             !test_original_input_ports() ||
             !test_original_audio_and_frame_schedule() ||
-            !test_original_reset_replay()) return EXIT_FAILURE;
+            !test_original_reset_replay() ||
+            !test_media_load_and_rejected_replacement(0) ||
+            !test_media_load_and_rejected_replacement(1)) return EXIT_FAILURE;
         puts("ok 1 - VRAM strobe, two-cell line palette, RGB foreground, and active crop match witnesses");
-        puts("ok 2 - panel and both eight-button hands are independent active-low gated ports");
+        puts("ok 2 - controller gating and coordinate latch readback match literal witnesses");
         puts("ok 3 - tone selectors, retrigger/decay, and 600-frame PCM schedule match derived bounds");
         puts("ok 4 - cold reset from dirty state reproduces the same original A/V frame");
+        puts("ok 5 - the native load owns both firmware slots and the optional cart, and refusal preserves play");
         return EXIT_SUCCESS;
     }
     if (argc != 1 || !test_indirect_cart_boot_draws() ||

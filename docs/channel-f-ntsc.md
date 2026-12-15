@@ -140,7 +140,9 @@ Port 0 also maps L2 to TIME, R2 to HOLD, Select to MODE and Start to START.
 Static `RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS` entries label every action so
 the frontend can remap them. A disconnected hand stops polling only that port;
 the other controller and panel remain independent. The native API receives a
-typed state with four panel bits and eight bits per hand.
+typed state with four panel bits and eight bits per hand. Guest reads from
+port 4 return the column latch while the left hand is gated. Port 5 reads
+return the row and tone latch.
 
 No Deck, RetroArch owner session, physical console, or owner cartridge was
 observed during this plan. Use the following bounded smoke procedure on the

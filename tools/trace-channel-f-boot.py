@@ -49,6 +49,22 @@ class Game(c.Structure):
     ]
 
 
+class GameGeometry(c.Structure):
+    _fields_ = [
+        ("base_width", c.c_uint), ("base_height", c.c_uint),
+        ("max_width", c.c_uint), ("max_height", c.c_uint),
+        ("aspect_ratio", c.c_float),
+    ]
+
+
+class SystemTiming(c.Structure):
+    _fields_ = [("fps", c.c_double), ("sample_rate", c.c_double)]
+
+
+class SystemAVInfo(c.Structure):
+    _fields_ = [("geometry", GameGeometry), ("timing", SystemTiming)]
+
+
 STOP = {
     0: "none", 1: "budget", 2: "frame", 3: "illegal-opcode",
     4: "unmapped-fetch", 5: "unmapped-data",
@@ -184,6 +200,8 @@ def reference_trace(core, psu1, psu2, cart, cart_bytes, frame_limit, capture_dir
         raise ValueError("reference core has an unsupported libretro ABI")
     library.retro_load_game.argtypes = [c.POINTER(Game)]
     library.retro_load_game.restype = c.c_bool
+    library.retro_get_system_av_info.argtypes = [c.POINTER(SystemAVInfo)]
+    library.retro_get_system_av_info.restype = None
     data = c.create_string_buffer(cart_bytes)
     game = Game(os.fsencode(cart.resolve()), c.addressof(data), len(cart_bytes), None)
     report = {"core_sha256": hashlib.sha256(core.read_bytes()).hexdigest(),
@@ -234,6 +252,9 @@ def reference_trace(core, psu1, psu2, cart, cart_bytes, frame_limit, capture_dir
             if not library.retro_load_game(c.byref(game)):
                 raise ValueError("reference core refused the original PSU pair or cartridge")
             try:
+                # FreeChaF requests its pixel format during the AV info query.
+                av_info = SystemAVInfo()
+                library.retro_get_system_av_info(c.byref(av_info))
                 previous_frame = None
                 for number in range(1, frame_limit + 1):
                     frame = None
@@ -287,12 +308,13 @@ def main():
                         help="optional previous Impartialkid core using the same media and frame limit")
     parser.add_argument("--reference-core", type=Path,
                         help="optional installed FreeChaF core for a no-input comparison")
-    parser.add_argument("--frames", type=int, default=120, choices=range(1, 121),
-                        metavar="1..120")
+    parser.add_argument("--frames", type=int, default=120, metavar="1..600")
     parser.add_argument("--capture-dir", type=Path, help="existing private directory for optional PPM frames")
     parser.add_argument("--require-mixed-frame", action="store_true",
                         help="exit 1 if no row ever contains two different colors")
     options = parser.parse_args()
+    if not 1 <= options.frames <= 600:
+        parser.error("--frames must be between 1 and 600")
     if options.reference_core and options.cart is None:
         parser.error("--reference-core requires --cart")
     try:
