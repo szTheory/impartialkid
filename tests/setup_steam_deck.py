@@ -1155,6 +1155,37 @@ class RecoveryTests(RecoverySandbox):
                     self.assertEqual(code, 0, output)
                     self.assertEqual(snapshot(home), start)
 
+    def test_a_kill_after_the_first_backup_leaves_nothing_behind(self):
+        """Regression: a backup taken before any journal record was never cleaned up."""
+        def backup_files(home):
+            return sorted((home / STATE / "backups").rglob("*")) \
+                if (home / STATE / "backups").exists() else []
+
+        seen = []
+        probe = replace_home(self.tmp)
+
+        def hook(name, args):
+            journal = probe / STATE / "journal.json"
+            named = {item["backup"] for item in json.loads(journal.read_text())["entries"]} \
+                if journal.is_file() else set()
+            seen.append(any(path.is_file() and str(path) not in named
+                            for path in backup_files(probe)))
+
+        code, output = run_tool(probe, self.argv("--replace"), hook=hook)
+        self.assertEqual(code, 0, output)
+        kill_at = seen.index(True) + 1
+        home = replace_home(self.tmp)
+        start = snapshot(home)
+        code, output, _ = drive(home, self.argv("--replace"), kill_at)
+        self.assertEqual(code, -signal.SIGKILL, output)
+        self.assertTrue(backup_files(home), "the kill must land after a backup was taken")
+        for _ in range(2):
+            code, output = run_tool(home, ["--recover"])
+            self.assertEqual(code, 0, output)
+            self.assertEqual(snapshot(home), start)
+            self.assertEqual(backup_files(home), [])
+            self.assertFalse((home / STATE / "journal.json").exists())
+
     def test_recovery_does_not_need_the_configuration(self):
         home, start = self.killed()
         (home / CONFIG).unlink()
