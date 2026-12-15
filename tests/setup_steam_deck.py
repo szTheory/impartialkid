@@ -974,11 +974,10 @@ def replace_home(tmp):
         COMMENT, MAME, entry(core="%CORE_RETROARCH%/other_libretro.so", label="Other core")))
 
 
-def installed_snapshot(tmp, make, extra):
+def installed_snapshot(tmp, make, argv):
     """What the tree looks like after a complete, uninterrupted run."""
     home = make(tmp)
-    archive, digest = make_candidate(tmp)
-    code, output = run_tool(home, [archive, "--sha256", digest, *extra])
+    code, output = run_tool(home, argv)
     assert code == 0, output
     return snapshot(home)
 
@@ -1064,7 +1063,7 @@ class RecoveryTests(RecoverySandbox):
                 code, output = run_tool(home, self.argv(*extra))
                 self.assertEqual(code, 0, output)
                 self.assertIn("recovered", output.lower())
-                self.assertEqual(snapshot(home), installed_snapshot(self.tmp, make, extra))
+                self.assertEqual(snapshot(home), installed_snapshot(self.tmp, make, self.argv(*extra)))
                 self.assertFalse((home / STATE / "journal.json").exists())
 
     def test_a_file_the_owner_changed_is_never_overwritten(self):
@@ -1125,7 +1124,7 @@ class RecoveryTests(RecoverySandbox):
                 code, output = run_tool(home, ["--recover"])
                 self.assertEqual(code, 0, output)
                 self.assertEqual(snapshot(home), installed)
-                self.assertEqual(snapshot(home), installed_snapshot(self.tmp, make, extra))
+                self.assertEqual(snapshot(home), installed_snapshot(self.tmp, make, self.argv(*extra)))
                 self.assertFalse((home / STATE / "journal.json").exists())
                 self.assertEqual(sorted((home / STATE / "backups").rglob("*"))
                                  if (home / STATE / "backups").exists() else [], saved)
@@ -1179,7 +1178,7 @@ class RecoveryTests(RecoverySandbox):
         code, output = run_tool(home, self.argv("--replace"), hook=hook)
         self.assertEqual(code, 0, output)
         self.assertIn("Warning", output)
-        self.assertEqual(snapshot(home), installed_snapshot(self.tmp, replace_home, ("--replace",)))
+        self.assertEqual(snapshot(home), installed_snapshot(self.tmp, replace_home, self.argv("--replace")))
         code, output = run_tool(home, ["--recover"])
         self.assertEqual(code, 0, output)
         self.assertFalse((home / STATE / "journal.json").exists())
@@ -1227,7 +1226,7 @@ class CraftedJournalTests(RecoverySandbox):
                                    new_sha256=sha256(victim.read_bytes()),
                                    temp=str(victim.parent / f".victim.txt.ik-setup-{self.TX}.tmp")),
             "relative target": dict(target="impartialkid_libretro.so"),
-            "target with parent steps": dict(target=str(home / CORES / ".." / "cores" / CORE_NAME)),
+            "target with parent steps": dict(target=str(home / CORES / ".." / "cores" / "impartialkid_libretro.so")),
             "temp is another file": dict(temp=str(victim)),
             "temp in another directory": dict(temp=str(victim.parent / f".impartialkid_libretro.so.ik-setup-{self.TX}.tmp")),
             "temp without the transaction": dict(temp=str(home / CORES / ".impartialkid_libretro.so.tmp")),

@@ -9,6 +9,7 @@ never creates, copies or changes firmware, frontend settings, saves or states.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import fcntl
 import glob
@@ -18,9 +19,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import sys
 import tarfile
+import threading
 import xml.etree.ElementTree as ElementTree
 import xml.parsers.expat
 import zlib
@@ -55,6 +58,18 @@ class Refusal(Exception):
 
 class SetupFailed(Exception):
     """A failure after writing began."""
+
+
+class Interrupted(BaseException):
+    """SIGTERM or SIGHUP arrived; derived from BaseException so no handler swallows it."""
+
+
+class IncompleteRollback(Exception):
+    """Recovery stopped with evidence kept; problems are (target, backup, reason) rows."""
+
+    def __init__(self, summary, problems=()):
+        super().__init__(summary)
+        self.problems = list(problems)
 
 
 @dataclass(frozen=True)
@@ -720,28 +735,131 @@ def restore_backup(entry):
     replace_file(Path(entry["target"]), data, entry["mode"], Path(entry["temp"]))
 
 
-def rollback(state_dir):
-    """Remove everything the journaled run added. Safe to repeat."""
-    journal_path = state_dir / "journal.json"
-    for temp in (state_dir / "journal.json.tmp",):
-        if os.path.lexists(temp):
-            os.unlink(temp)
-    if not journal_path.is_file():
+TRANSACTION = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{8}")
+HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def validate_journal(journal, state_dir):
+    """Check every path in the journal against the shapes setup itself writes."""
+    def bad(why):
+        raise IncompleteRollback(f"the journal {state_dir / 'journal.json'} is not usable: {why}")
+
+    if not isinstance(journal, dict) or journal.get("version") != 1:
+        bad("unknown version")
+    transaction = journal.get("transaction")
+    if not isinstance(transaction, str) or not TRANSACTION.fullmatch(transaction):
+        bad("bad transaction name")
+    if journal.get("status") not in ("applying", "committed"):
+        bad("bad status")
+    entries = journal.get("entries")
+    if not isinstance(entries, list):
+        bad("entries is not a list")
+    keys = {"target": str, "existed": bool, "mode": int, "old_sha256": (str, type(None)),
+            "new_sha256": str, "backup": (str, type(None)), "temp": str, "created_dirs": list}
+    backups = str(state_dir / "backups" / transaction)
+
+    def absolute(value):
+        return isinstance(value, str) and os.path.isabs(value) and os.path.normpath(value) == value
+
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != set(keys):
+            bad("an entry has the wrong fields")
+        for key, kind in keys.items():
+            if not isinstance(entry[key], kind) or (key == "mode" and isinstance(entry[key], bool)):
+                bad(f"{key} has the wrong type")
+        target, temp, backup = entry["target"], entry["temp"], entry["backup"]
+        if not absolute(target) or not (
+                os.path.basename(target) == CORE_NAME
+                or target.endswith("/custom_systems/es_systems.xml")):
+            bad(f"target {target!r} is not one setup writes")
+        if not 0 <= entry["mode"] <= 0o777:
+            bad("bad mode")
+        if (not absolute(temp) or os.path.dirname(temp) != os.path.dirname(target)
+                or os.path.basename(temp)
+                != f".{os.path.basename(target)}.ik-setup-{transaction}.tmp"):
+            bad(f"temp file {temp!r} is not one setup writes")
+        if backup is not None and (
+                not absolute(backup) or os.path.dirname(backup) != backups
+                or os.path.basename(backup) not in ("core", "systems")):
+            bad(f"backup {backup!r} is not in {backups}")
+        for field in ("old_sha256", "new_sha256"):
+            if entry[field] is not None and not HEX.fullmatch(entry[field]):
+                bad(f"{field} is not a SHA-256")
+        if entry["existed"] != (entry["old_sha256"] is not None):
+            bad("existed and old_sha256 disagree")
+        for directory in entry["created_dirs"]:
+            if not absolute(directory) or not target.startswith(directory + "/"):
+                bad(f"created directory {directory!r} does not hold {target}")
+    return journal
+
+
+def remove_transaction_backups(state_dir, transaction):
+    directory = state_dir / "backups" / transaction
+    if os.path.isdir(directory) and not os.path.islink(directory):
+        for name in sorted(os.listdir(directory)):
+            os.unlink(directory / name)
+        os.rmdir(directory)
+
+
+def settle(entry):
+    """Undo one entry when the file is still exactly what setup wrote or left alone."""
+    target = Path(entry["target"])
+    if os.path.lexists(target):
+        if not stat.S_ISREG(os.lstat(target).st_mode):
+            raise Refusal(f"{target} is not a regular file")
+        current = file_digest(target)
+    else:
+        current = None
+    if current == entry["old_sha256"]:
         return
-    journal = json.loads(read_bounded(journal_path, TEXT_LIMIT))
+    if current == entry["new_sha256"]:
+        if entry["existed"]:
+            restore_backup(entry)
+        else:
+            os.unlink(target)
+        return
+    raise Refusal(f"{target} was changed after setup wrote it, so it was not overwritten")
+
+
+def rollback(state_dir):
+    """Undo or finish the journaled run. Safe to repeat. Returns what was done."""
+    journal_path = state_dir / "journal.json"
+    stale = state_dir / "journal.json.tmp"
+    if not os.path.lexists(journal_path):
+        if os.path.lexists(stale):
+            os.unlink(stale)
+        return None
+    try:
+        journal = validate_journal(
+            json.loads(read_bounded(journal_path, TEXT_LIMIT).decode("utf-8")), state_dir)
+    except (ValueError, RecursionError, Refusal, OSError) as error:
+        raise IncompleteRollback(f"the journal {journal_path} cannot be read: {error}") from error
+    if os.path.lexists(stale):
+        os.unlink(stale)
+    committed = journal["status"] == "committed"
+    problems = []
     for entry in reversed(journal["entries"]):
-        target = Path(entry["target"])
-        if os.path.lexists(entry["temp"]):
-            os.unlink(entry["temp"])
-        if os.path.lexists(target) and file_digest(target) == entry["new_sha256"]:
-            if entry["existed"]:
-                restore_backup(entry)
-            else:
-                os.unlink(target)
-        for directory in reversed(entry["created_dirs"]):
-            if os.path.isdir(directory) and not os.listdir(directory):
-                os.rmdir(directory)
+        try:
+            if os.path.lexists(entry["temp"]):
+                os.unlink(entry["temp"])
+            if not committed:
+                settle(entry)
+        except (OSError, Refusal) as error:
+            problems.append((entry["target"], entry["backup"], str(error)))
+    if not committed:
+        for entry in reversed(journal["entries"]):
+            for directory in reversed(entry["created_dirs"]):
+                if os.path.isdir(directory) and not os.path.islink(directory) \
+                        and not os.listdir(directory):
+                    os.rmdir(directory)
+    if problems:
+        raise IncompleteRollback(
+            f"{len(problems)} file(s) could not be restored; the journal and backups were kept",
+            problems)
+    if not committed:
+        remove_transaction_backups(state_dir, journal["transaction"])
     os.unlink(journal_path)
+    return "cleaned" if committed else "restored"
 
 
 def verify_installed(plan):
@@ -757,70 +875,108 @@ def verify_installed(plan):
         raise Refusal("ES-DE would not launch the installed core")
 
 
+def open_lock(state_dir, create):
+    """Take the exclusive run lock, creating the state directory when asked."""
+    if create:
+        missing = missing_directories(state_dir)
+        for directory in missing:
+            os.mkdir(directory, 0o700 if directory == state_dir else 0o755)
+        if missing:
+            os.chmod(state_dir, 0o700)
+    descriptor = os.open(state_dir / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        raise Refusal(f"another setup run is active (lock in {state_dir})") from None
+    return descriptor
+
+
+SIGNALS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP")
+                if hasattr(signal, name))
+
+
+def raise_interrupted(number, _frame):
+    raise Interrupted(signal.Signals(number).name)
+
+
+@contextlib.contextmanager
+def signal_handlers(handler, numbers):
+    """Install handler for the signals, then put the previous handlers back."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {number: signal.signal(number, handler) for number in numbers}
+    try:
+        yield
+    finally:
+        for number, old in previous.items():
+            signal.signal(number, old)
+
+
+def recover(state_dir):
+    """Finish or undo an unfinished run; signals are ignored while it works."""
+    with signal_handlers(signal.SIG_IGN, SIGNALS):
+        return rollback(state_dir)
+
+
 def apply_plan(plan, state_dir):
-    """Write the planned changes under a journal; return the plan and kept backups."""
+    """Write the planned changes under a journal; return the plan and kept backups.
+
+    The caller holds the run lock."""
     if not plan.changes:
         return plan, []
-    for directory in missing_directories(state_dir):
-        os.mkdir(directory, 0o700)
-    os.chmod(state_dir, 0o700)
-    lock = os.open(state_dir / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+    journal_path = state_dir / "journal.json"
+    if os.path.lexists(journal_path):
+        raise Refusal(f"an unfinished setup run left its journal at {journal_path}")
+    plan = preflight(plan.candidate, plan.home, plan.environ, plan.replace)
+    if not plan.changes:
+        return plan, []
+    transaction = (datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                   + "-" + os.urandom(4).hex())
+    journal = {"version": 1, "transaction": transaction, "status": "applying",
+               "replace": plan.replace, "entries": []}
+    kept = []
     try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Refusal(f"another setup run is active (lock in {state_dir})") from None
-        journal_path = state_dir / "journal.json"
-        if os.path.lexists(journal_path):
-            raise Refusal(f"an unfinished setup run left its journal at {journal_path}")
-        plan = preflight(plan.candidate, plan.home, plan.environ, plan.replace)
-        if not plan.changes:
-            return plan, []
-        transaction = (datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-                       + "-" + os.urandom(4).hex())
-        journal = {"version": 1, "transaction": transaction, "status": "applying",
-                   "replace": plan.replace, "entries": []}
-        kept = []
-        try:
-            for change in plan.changes:
-                target = change.target
-                temp = target.parent / f".{target.name}.ik-setup-{transaction}.tmp"
-                backup = None
-                if change.old_sha256 is not None:
-                    backup = take_backup(state_dir, transaction, change)
-                    kept.append((target, backup))
-                created = missing_directories(target.parent)
-                journal["entries"].append({
-                    "target": str(target), "existed": change.old_sha256 is not None,
-                    "mode": change.mode, "old_sha256": change.old_sha256,
-                    "new_sha256": digest(change.data),
-                    "backup": None if backup is None else str(backup), "temp": str(temp),
-                    "created_dirs": [str(directory) for directory in created]})
-                write_journal(state_dir, journal)
-                for directory in created:
-                    os.mkdir(directory, 0o755)
-                    sync_directory(directory.parent)
-                replace_file(target, change.data, change.mode, temp)
-            verify_installed(plan)
-            journal["status"] = "committed"
+        for change in plan.changes:
+            target = change.target
+            temp = target.parent / f".{target.name}.ik-setup-{transaction}.tmp"
+            backup = None
+            if change.old_sha256 is not None:
+                backup = take_backup(state_dir, transaction, change)
+                kept.append((target, backup))
+            created = missing_directories(target.parent)
+            journal["entries"].append({
+                "target": str(target), "existed": change.old_sha256 is not None,
+                "mode": change.mode, "old_sha256": change.old_sha256,
+                "new_sha256": digest(change.data),
+                "backup": None if backup is None else str(backup), "temp": str(temp),
+                "created_dirs": [str(directory) for directory in created]})
             write_journal(state_dir, journal)
-        except BaseException as error:
-            try:
-                rollback(state_dir)
-            except BaseException as failure:
-                raise SetupFailed(f"Setup failed ({error!r}) and restoring also failed "
-                                  f"({failure!r}). The journal is at {journal_path}.") from failure
-            for _, backup in kept:
-                if os.path.lexists(backup):
-                    os.unlink(backup)
-            raise SetupFailed(f"Setup failed ({error}); all changes were restored.") from error
+            for directory in created:
+                os.mkdir(directory, 0o755)
+                sync_directory(directory.parent)
+            replace_file(target, change.data, change.mode, temp)
+        verify_installed(plan)
+        journal["status"] = "committed"
+        write_journal(state_dir, journal)
+    except BaseException as error:
         try:
-            os.unlink(journal_path)
-        except OSError as error:
-            print(f"Warning: installed, but could not remove {journal_path}: {error}",
-                  file=sys.stderr)
-    finally:
-        os.close(lock)
+            recover(state_dir)
+            with signal_handlers(signal.SIG_IGN, SIGNALS):
+                remove_transaction_backups(state_dir, transaction)
+        except IncompleteRollback:
+            raise
+        except BaseException as failure:
+            raise IncompleteRollback(
+                f"Setup failed ({error!r}) and restoring also failed ({failure!r}); "
+                f"the journal is at {journal_path}") from failure
+        raise SetupFailed(f"Setup failed ({error}); all changes were restored.") from error
+    try:
+        os.unlink(journal_path)
+    except (OSError, Interrupted) as error:
+        print(f"Warning: installed, but could not remove {journal_path}: {error}",
+              file=sys.stderr)
     return plan, kept
 
 
@@ -835,14 +991,52 @@ def sha256_argument(value):
 def parse_arguments(argv):
     parser = argparse.ArgumentParser(
         description="Install a verified Impartialkid candidate for ES-DE and RetroArch Flatpak.",
-        epilog="Quit ES-DE and RetroArch first.")
-    parser.add_argument("archive", metavar="ARCHIVE",
+        epilog="Quit ES-DE and RetroArch first. Exit codes: 0 done, 1 refused or failed with "
+               "everything restored, 2 usage, 3 recovery incomplete.")
+    parser.add_argument("archive", metavar="ARCHIVE", nargs="?",
                         help="the downloaded .tar.gz, under its original name")
-    parser.add_argument("--sha256", required=True, metavar="HEX", type=sha256_argument,
+    parser.add_argument("--sha256", metavar="HEX", type=sha256_argument,
                         help="expected SHA-256 of the archive")
     parser.add_argument("--replace", action="store_true",
-                        help="replace a competing core or Channel F entry")
-    return parser.parse_args(argv)
+                        help="replace a competing core or Channel F entry, keeping backups")
+    parser.add_argument("--recover", action="store_true",
+                        help="finish or undo an interrupted setup run and stop")
+    arguments = parser.parse_args(argv)
+    if arguments.recover:
+        if arguments.archive or arguments.sha256 or arguments.replace:
+            parser.error("--recover cannot be combined with ARCHIVE, --sha256 or --replace")
+    elif not arguments.archive or not arguments.sha256:
+        parser.error("ARCHIVE and --sha256 are required unless --recover is given")
+    return arguments
+
+
+def run_setup(arguments, home):
+    """Recover first, then install. Returns the lines to print and the kept backups."""
+    state_dir = home / ".local" / "state" / "impartialkid-setup"
+    lock = None
+    try:
+        if os.path.lexists(state_dir):
+            lock = open_lock(state_dir, create=False)
+            outcome = recover(state_dir)
+            if outcome:
+                print("Recovered an unfinished setup run."
+                      if outcome == "restored" else "Cleaned up a finished setup run.")
+        else:
+            outcome = None
+        if arguments.recover:
+            if not outcome:
+                print("Nothing to recover.")
+            return None, []
+        candidate = load_candidate(arguments.archive, arguments.sha256)
+        plan = preflight(candidate, home, os.environ, arguments.replace)
+        if not plan.changes:
+            return plan, []
+        if lock is None:
+            lock = open_lock(state_dir, create=True)
+        return apply_plan(plan, state_dir)
+    finally:
+        if lock is not None:
+            os.close(lock)
 
 
 def main(argv=None):
@@ -851,18 +1045,29 @@ def main(argv=None):
     except SystemExit as exit_request:
         return exit_request.code
     try:
-        if os.geteuid() == 0:
-            raise Refusal("do not run setup as root; run it as the user who plays")
-        home = Path.home()
-        candidate = load_candidate(arguments.archive, arguments.sha256)
-        plan = preflight(candidate, home, os.environ, arguments.replace)
-        plan, kept = apply_plan(plan, home / ".local" / "state" / "impartialkid-setup")
+        with signal_handlers(raise_interrupted, SIGNALS[1:]):
+            if os.geteuid() == 0:
+                raise Refusal("do not run setup as root; run it as the user who plays")
+            plan, kept = run_setup(arguments, Path.home())
+    except IncompleteRollback as error:
+        print(f"Recovery is incomplete: {error}", file=sys.stderr)
+        for target, backup, reason in error.problems:
+            print(f"  target: {target}\n  backup: {backup or 'none'}\n  reason: {reason}",
+                  file=sys.stderr)
+        print("Nothing else was changed. Put the file you want in place (for example copy the "
+              "backup over the target), then run this tool with --recover.", file=sys.stderr)
+        return 3
     except (Refusal, OSError, UnicodeError) as error:
         print(f"Refused: {error}. Nothing was changed.", file=sys.stderr)
         return 1
     except SetupFailed as error:
         print(error, file=sys.stderr)
         return 1
+    except Interrupted as error:
+        print(f"Interrupted by {error}. Nothing was changed.", file=sys.stderr)
+        return 1
+    if plan is None:
+        return 0
     if not plan.changes:
         print("Already installed.")
         print(f"Core SHA-256: {plan.candidate.core_sha256}")
