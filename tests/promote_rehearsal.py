@@ -640,6 +640,33 @@ class RefusalTests(unittest.TestCase):
                     tool.verify(truth.expected(**flags), truth.facts(), truth.zip, setup)
                 self.assertIn(caught.exception.check, unit_members(case.unit))
 
+    def test_metadata_refusals_never_request_the_zip(self):
+        metadata = {name for name, needs_bytes, _ in tool.CHECKS if not needs_bytes}
+        cases = [case for case in CASES if case.unit in metadata]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case.label), Env() as env:
+                truth, flags = case.build()
+                start = len(CALLS)
+                code, out, err = env.run(truth, **flags)
+                self.assertEqual(code, 1, (out, err))
+                requested = [call[-1] for call in CALLS[start:]]
+                self.assertTrue(requested)
+                self.assertFalse([item for item in requested if item.endswith("/zip")], requested)
+
+    def test_the_cheap_byte_checks_run_before_the_zip_is_opened(self):
+        names = [name for name, _, _ in tool.CHECKS]
+        self.assertEqual(names.index("download-size") + 1, names.index("container-digest"))
+        self.assertEqual(names.index("container-digest") + 1, names.index("zip-shape"))
+        truth = Truth(zip_edit=lambda t: make_zip(t.name, t.tarball, extra=[("more", b"x")]))
+        flags = {"container-sha256": flip_hex(sha256(truth.zip))}
+        with Env() as env:
+            code, out, err = env.run(truth, **flags)
+        self.assertEqual((code, refused_check(err)), (1, "container-digest"), err)
+        with self.assertRaises(tool.Refusal) as caught:
+            tool.verify(truth.expected(**flags), truth.facts(), truth.zip, tool.load_setup_tool())
+        self.assertEqual(caught.exception.check, "container-digest")
+
     def test_usage_errors_exit_two_before_any_gh_call(self):
         bad = [
             {"artifact-id": "abc"}, {"artifact-id": "0"}, {"run-id": "0x1"}, {"run-attempt": "0"},
