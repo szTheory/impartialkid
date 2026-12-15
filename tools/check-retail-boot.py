@@ -292,7 +292,8 @@ def run_title(options, name, title, images, pin):
     if options.observe and options.frames is not None:
         frames = options.frames
         press_frame = max(1, frames // 2)
-        bounds = {**bounds, "frames": frames, "press_frame": press_frame}
+        bounds = {**bounds, "frames": frames, "press_frame": press_frame,
+                  "max_response_frames": frames - press_frame}
     press = (tuple(bounds["press"]), press_frame, bounds["press_hold"])
     try:
         observed, digests = observe(options.core, images, press, frames)
@@ -346,6 +347,8 @@ def main(argv=None):
     for name, document, violations in documents:
         write_report(report_dir, name, document)
         print(f"{name}: {'observed' if options.observe else 'violations' if violations else 'pass'}")
+        if not options.observe and not document["bounds"]["response_required"]:
+            print("  input: not asserted")
         for violation in violations:
             print(f"  {violation}", file=sys.stderr)
         failed = failed or bool(violations)
