@@ -1,0 +1,215 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d774c38..6ca0073 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -723,6 +723,7 @@ function(lf_compute_build_fingerprint target_name result_var)
+   set(_fingerprint_files
+     ${_source_labels}
+     ${_project_headers}
++    src/impartialkid_machine.c
+     CMakeLists.txt
+     cmake/NesturbatorProbe.cmake
+     cmake/NesturbatorInstrumented.cmake)
+@@ -965,8 +966,21 @@ add_library(libfuturo STATIC
+   src/nesturbator_adapter.c
+   src/sha256.c
+ )
++target_sources(libfuturo PRIVATE src/impartialkid_profile.c)
+ add_library(libfuturo::libfuturo ALIAS libfuturo)
+ target_link_libraries(libfuturo PRIVATE nesturbator::nesturbator)
++add_library(impartialkid_machine_object OBJECT src/impartialkid_machine.c)
++set_target_properties(impartialkid_machine_object PROPERTIES
++  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
++  POSITION_INDEPENDENT_CODE ON)
++target_include_directories(impartialkid_machine_object PRIVATE
++  "${CMAKE_CURRENT_SOURCE_DIR}/include")
++if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
++  target_compile_options(impartialkid_machine_object PRIVATE
++    -Wall -Wextra -Wpedantic -Werror)
++elseif(MSVC)
++  target_compile_options(impartialkid_machine_object PRIVATE /W4 /WX)
++endif()
+ if(LIBFUTURO_ENABLE_MUHTARI)
+   target_sources(libfuturo PRIVATE src/muhtari_adapter.c)
+   target_link_libraries(libfuturo PRIVATE muhtari::muhtari)
+@@ -1050,6 +1064,7 @@ endif()
+
+ lf_compute_build_fingerprint(libfuturo _libfuturo_build_id)
+ lf_compute_build_fingerprint(libfuturo_test _libfuturo_test_build_id)
++target_sources(libfuturo PRIVATE $<TARGET_OBJECTS:impartialkid_machine_object>)
+ target_compile_definitions(libfuturo PRIVATE
+   "LF_BUILD_ID=\"${_libfuturo_build_id}\"")
+ target_compile_definitions(libfuturo_test PRIVATE
+diff --git a/src/synthetic.c b/src/synthetic.c
+index 93af583..c760029 100644
+--- a/src/synthetic.c
++++ b/src/synthetic.c
+@@ -5,6 +5,24 @@
+ #include <stdlib.h>
+ #include <string.h>
+
++int ik_libfuturo_is_profile(const char *candidate);
++lf_status ik_libfuturo_query_profile(const char *candidate,
++                                     const char *requested_configuration,
++                                     lf_profile *out);
++lf_status ik_libfuturo_get_capability(const char *candidate,
++                                      const char *requested_configuration,
++                                      lf_capability capability,
++                                      uint32_t *supported);
++lf_status ik_libfuturo_create(lf_allocate_fn allocate,
++                              lf_deallocate_fn deallocate,
++                              void *allocator_context, void **out_state);
++void ik_libfuturo_destroy(void **owned_state);
++lf_status ik_libfuturo_set_input(void *state, const lf_input *input);
++lf_status ik_libfuturo_load(void *state, const lf_load_request *request,
++                            lf_load_result *out);
++lf_status ik_libfuturo_advance(void *state, const lf_run_request *request,
++                               lf_run_result *out);
++
+ #ifndef LF_BUILD_ID
+ #define LF_BUILD_ID "unversioned"
+ #endif
+@@ -46,7 +64,8 @@ typedef enum lf_owner_kind {
+   LF_OWNER_NESTURBATOR = 2,
+ #endif
+   LF_OWNER_MUHTARI = 3,
+-  LF_OWNER_GABBABOY = 4
++  LF_OWNER_GABBABOY = 4,
++  LF_OWNER_IMPARTIALKID = 5
+ } lf_owner_kind;
+
+ struct lf_instance {
+@@ -55,6 +74,7 @@ struct lf_instance {
+   uint32_t accumulator;
+   uint32_t pending_buttons;
+   uint8_t *media;
++  void *impartialkid;
+   uint64_t media_generation;
+   int synthetic_content_loaded;
+   int synthetic_positive_advance_started;
+@@ -85,6 +105,10 @@ static int is_synthetic_profile(const char *profile_id) {
+          strcmp(profile_id, k_synthetic_profile_id) == 0;
+ }
+
++static int is_impartialkid_profile(const char *profile_id) {
++  return ik_libfuturo_is_profile(profile_id);
++}
++
+ static int is_nesturbator_profile(const char *profile_id) {
+ #if defined(LF_WEB_BUILD)
+   (void)profile_id;
+@@ -209,6 +233,10 @@ static void release_instance_payload(lf_instance *instance) {
+     }
+     return;
+   }
++  if (instance->owner_kind == LF_OWNER_IMPARTIALKID) {
++    ik_libfuturo_destroy(&instance->impartialkid);
++    return;
++  }
+ #if !defined(LF_WEB_BUILD)
+   if (instance->owner_kind == LF_OWNER_NESTURBATOR) {
+     lf_nesturbator_destroy(&instance->nesturbator);
+@@ -321,6 +349,9 @@ lf_status lf_get_profile(const char *profile_id, const char *configuration_id,
+     fill_synthetic_profile(out);
+     return LF_OK;
+   }
++  if (is_impartialkid_profile(profile_id)) {
++    return ik_libfuturo_query_profile(profile_id, configuration_id, out);
++  }
+ #if !defined(LF_WEB_BUILD)
+   if (is_nesturbator_profile(profile_id)) {
+     if (configuration_id != NULL) {
+@@ -352,7 +383,12 @@ lf_status lf_get_capability(const char *profile_id,
+     return LF_INVALID_ARGUMENT;
+   }
+   *supported = 0U;
+-  if (!is_synthetic_profile(profile_id) && !is_nesturbator_profile(profile_id) &&
++  if (is_impartialkid_profile(profile_id)) {
++    return ik_libfuturo_get_capability(profile_id, configuration_id,
++                                       capability, supported);
++  }
++  if (!is_synthetic_profile(profile_id) && !is_impartialkid_profile(profile_id) &&
++      !is_nesturbator_profile(profile_id) &&
+       !is_muhtari_profile(profile_id) && !is_gabbaboy_profile(profile_id)) {
+     return LF_INVALID_ARGUMENT;
+   }
+@@ -472,8 +508,9 @@ lf_status lf_create(const char *profile_id, const lf_create_options *options,
+     return LF_INVALID_ARGUMENT;
+   }
+   *out = NULL;
+-  if (!is_synthetic_profile(profile_id) && !is_nesturbator_profile(profile_id) &&
+-      !is_muhtari_profile(profile_id) && !is_gabbaboy_profile(profile_id)) {
++  if (!is_synthetic_profile(profile_id) && !is_impartialkid_profile(profile_id) &&
++      !is_nesturbator_profile(profile_id) && !is_muhtari_profile(profile_id) &&
++      !is_gabbaboy_profile(profile_id)) {
+     return LF_INVALID_ARGUMENT;
+   }
+   if (options != NULL) {
+@@ -496,6 +533,17 @@ lf_status lf_create(const char *profile_id, const lf_create_options *options,
+   instance->allocate = allocate;
+   instance->deallocate = deallocate;
+   instance->allocator_context = allocator_context;
++  if (is_impartialkid_profile(profile_id)) {
++    const lf_status status = ik_libfuturo_create(
++        allocate, deallocate, allocator_context, &instance->impartialkid);
++    if (status != LF_OK) {
++      deallocate(allocator_context, instance);
++      return status;
++    }
++    instance->owner_kind = LF_OWNER_IMPARTIALKID;
++    *out = instance;
++    return LF_OK;
++  }
+   if (is_synthetic_profile(profile_id)) {
+     instance->owner_kind = LF_OWNER_SYNTHETIC;
+     instance->media = allocate(allocator_context, LF_SYNTHETIC_MEDIA_EXTENT);
+@@ -586,6 +634,9 @@ lf_status lf_set_input(lf_instance *instance, const lf_input *input) {
+   if (instance == NULL || input == NULL) {
+     return LF_INVALID_ARGUMENT;
+   }
++  if (instance->owner_kind == LF_OWNER_IMPARTIALKID) {
++    return ik_libfuturo_set_input(instance->impartialkid, input);
++  }
+ #if !defined(LF_WEB_BUILD)
+   if (instance->owner_kind == LF_OWNER_NESTURBATOR) {
+     return lf_nesturbator_set_input(instance->nesturbator, input);
+@@ -618,6 +669,9 @@ lf_status lf_load(lf_instance *instance, const lf_load_request *request,
+     *out = (lf_load_result){.struct_size = sizeof(*out)};
+     return LF_INVALID_ARGUMENT;
+   }
++  if (instance->owner_kind == LF_OWNER_IMPARTIALKID) {
++    return ik_libfuturo_load(instance->impartialkid, request, out);
++  }
+ #if !defined(LF_WEB_BUILD)
+   if (instance->owner_kind == LF_OWNER_NESTURBATOR) {
+     return lf_nesturbator_load(instance->nesturbator, request, out);
+@@ -674,6 +728,9 @@ lf_status lf_advance(lf_instance *instance, const lf_run_request *request,
+   if (out == NULL || out->struct_size != sizeof(*out)) {
+     return LF_INVALID_ARGUMENT;
+   }
++  if (instance != NULL && instance->owner_kind == LF_OWNER_IMPARTIALKID) {
++    return ik_libfuturo_advance(instance->impartialkid, request, out);
++  }
+ #if !defined(LF_WEB_BUILD)
+   if (instance != NULL && instance->owner_kind == LF_OWNER_NESTURBATOR) {
+     return lf_nesturbator_advance(instance->nesturbator, request, out);
+@@ -710,6 +767,9 @@ lf_status lf_copy_media(lf_instance *instance, uint8_t *destination,
+       destination == NULL) {
+     return LF_INVALID_ARGUMENT;
+   }
++  if (instance->owner_kind == LF_OWNER_IMPARTIALKID) {
++    return LF_UNSUPPORTED;
++  }
+ #if !defined(LF_WEB_BUILD)
+   if (instance->owner_kind == LF_OWNER_NESTURBATOR) {
+     return lf_nesturbator_copy_media(instance->nesturbator, destination,
+@@ -747,6 +807,9 @@ lf_status lf_import_media(lf_instance *instance, const char *identity,
+       source == NULL || extent_bytes == 0U) {
+     return LF_INVALID_ARGUMENT;
+   }
++  if (instance->owner_kind == LF_OWNER_IMPARTIALKID) {
++    return LF_UNSUPPORTED;
++  }
+ #if !defined(LF_WEB_BUILD)
+   if (instance->owner_kind == LF_OWNER_NESTURBATOR) {
+     return lf_nesturbator_import_media(instance->nesturbator, identity,

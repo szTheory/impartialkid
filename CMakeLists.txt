@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: Apache-2.0
+cmake_minimum_required(VERSION 3.25)
+project(impartialkid VERSION 0.1.0 LANGUAGES C)
+
+include(CTest)
+include(GNUInstallDirs)
+
+option(IMPARTIALKID_ENABLE_LIBFUTURO
+    "Build the pinned libfuturo profile integration" OFF)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+function(ik_enable_warnings target)
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    elseif(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /WX)
+    endif()
+endfunction()
+
+add_library(impartialkid_machine STATIC src/machine.c)
+set_target_properties(impartialkid_machine PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(impartialkid_machine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+ik_enable_warnings(impartialkid_machine)
+
+add_executable(impartialkid-diagnostic diagnostics/runner.c)
+target_link_libraries(impartialkid-diagnostic PRIVATE impartialkid_machine)
+ik_enable_warnings(impartialkid-diagnostic)
+
+add_library(impartialkid_libretro SHARED src/host/libretro/core.c)
+target_include_directories(impartialkid_libretro PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro")
+target_link_libraries(impartialkid_libretro PRIVATE impartialkid_machine)
+set_target_properties(impartialkid_libretro PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "impartialkid_libretro")
+ik_enable_warnings(impartialkid_libretro)
+
+if(IMPARTIALKID_ENABLE_LIBFUTURO)
+    include(cmake/libfuturo.cmake)
+endif()
+
+set(IK_FIXTURE "${CMAKE_CURRENT_BINARY_DIR}/channel-f.ikd")
+add_custom_command(
+    OUTPUT "${IK_FIXTURE}"
+    COMMAND impartialkid-diagnostic --write-fixture "${IK_FIXTURE}"
+    DEPENDS impartialkid-diagnostic
+    COMMENT "Writing generated Channel F diagnostic fixture"
+    VERBATIM
+)
+add_custom_target(impartialkid_fixture ALL DEPENDS "${IK_FIXTURE}")
+
+set(IK_DIAGNOSTIC_COMPONENT diagnostic)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    install(TARGETS impartialkid_libretro
+        LIBRARY DESTINATION lib
+            COMPONENT linux-candidate
+        RUNTIME DESTINATION lib
+            COMPONENT linux-candidate)
+    install(FILES LICENSE
+        DESTINATION .
+        COMPONENT linux-candidate)
+    install(FILES third_party/libretro/libretro.h
+        DESTINATION THIRD-PARTY-NOTICES
+        COMPONENT linux-candidate)
+    install(FILES
+        docs/channel-f-ntsc.md
+        docs/steam-deck.md
+        docs/es-de-channelf.xml
+        DESTINATION docs
+        COMPONENT linux-candidate)
+endif()
+
+install(TARGETS impartialkid-diagnostic
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    COMPONENT "${IK_DIAGNOSTIC_COMPONENT}")
+install(TARGETS impartialkid_libretro
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        COMPONENT "${IK_DIAGNOSTIC_COMPONENT}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        COMPONENT "${IK_DIAGNOSTIC_COMPONENT}")
+install(FILES "${IK_FIXTURE}"
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/impartialkid/diagnostic"
+    COMPONENT "${IK_DIAGNOSTIC_COMPONENT}")
+install(FILES LICENSE third_party/libretro/libretro.h
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/impartialkid"
+    COMPONENT "${IK_DIAGNOSTIC_COMPONENT}")
+
+if(BUILD_TESTING)
+    add_executable(diagnostic_devices tests/diagnostic_devices.c)
+    target_link_libraries(diagnostic_devices PRIVATE impartialkid_machine)
+    ik_enable_warnings(diagnostic_devices)
+
+    add_executable(channel_f_machine tests/channel_f_machine.c)
+    target_link_libraries(channel_f_machine PRIVATE impartialkid_machine)
+    ik_enable_warnings(channel_f_machine)
+    add_test(NAME channel_f_f8 COMMAND channel_f_machine)
+    add_test(NAME channel_f_devices COMMAND channel_f_machine --devices)
+
+    add_executable(libretro_abi tests/libretro_abi.c)
+    target_include_directories(libretro_abi PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro")
+    target_compile_definitions(libretro_abi PRIVATE IK_CHANNEL_F_TEST_IDENTITIES=1)
+    target_link_libraries(libretro_abi PRIVATE ${CMAKE_DL_LIBS})
+    ik_enable_warnings(libretro_abi)
+
+    add_library(impartialkid_libretro_test SHARED src/host/libretro/core.c)
+    target_include_directories(impartialkid_libretro_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro")
+    target_compile_definitions(impartialkid_libretro_test PRIVATE
+        IK_CHANNEL_F_TEST_IDENTITIES=1)
+    target_link_libraries(impartialkid_libretro_test PRIVATE impartialkid_machine)
+    set_target_properties(impartialkid_libretro_test PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "impartialkid_libretro_test")
+    ik_enable_warnings(impartialkid_libretro_test)
+
+    set(IK_MUTANT_DIR "${CMAKE_CURRENT_BINARY_DIR}/negative-control")
+    set(IK_MUTANT_SOURCE "${IK_MUTANT_DIR}/machine.c")
+    add_custom_command(
+        OUTPUT "${IK_MUTANT_SOURCE}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/src/machine.c"
+            "-DMUTANT_SOURCE=${IK_MUTANT_SOURCE}"
+            -DTRANSFORM_ONLY=ON
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/negative_control.cmake"
+        DEPENDS src/machine.c tests/negative_control.cmake
+        COMMENT "Generating the isolated ISAR mutant"
+        VERBATIM
+    )
+    add_executable(diagnostic_devices_mutant
+        tests/diagnostic_devices.c "${IK_MUTANT_SOURCE}")
+    target_include_directories(diagnostic_devices_mutant PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    ik_enable_warnings(diagnostic_devices_mutant)
+
+    add_test(
+        NAME f8_reset_cart
+        COMMAND "${CMAKE_COMMAND}"
+            "-DRUNNER=$<TARGET_FILE:impartialkid-diagnostic>"
+            "-DFIXTURE=${IK_FIXTURE}"
+            "-DTEST_TMP=${CMAKE_CURRENT_BINARY_DIR}/tests"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/f8_reset_cart.cmake"
+    )
+    add_test(NAME diagnostic_devices COMMAND diagnostic_devices --device "${IK_FIXTURE}")
+    add_test(NAME diagnostic_replay COMMAND diagnostic_devices --replay "${IK_FIXTURE}")
+    add_test(NAME machine_rule_negative_control
+        COMMAND "${CMAKE_COMMAND}"
+            "-DPRODUCTION_EXECUTABLE=$<TARGET_FILE:diagnostic_devices>"
+            "-DFIXTURE=${IK_FIXTURE}"
+            "-DMUTANT_EXECUTABLE=$<TARGET_FILE:diagnostic_devices_mutant>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/negative_control.cmake"
+    )
+    set_tests_properties(machine_rule_negative_control PROPERTIES
+        DEPENDS "diagnostic_devices")
+
+    add_test(NAME libretro_abi
+        COMMAND libretro_abi "$<TARGET_FILE:impartialkid_libretro>" "${IK_FIXTURE}")
+    set_tests_properties(libretro_abi PROPERTIES TIMEOUT 120)
+
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/channel-f-no-content")
+    add_test(NAME channel_f_no_content
+        COMMAND libretro_abi --channel-f-no-content
+            "$<TARGET_FILE:impartialkid_libretro>"
+            "$<TARGET_FILE:impartialkid_libretro_test>"
+            "${CMAKE_CURRENT_BINARY_DIR}/tests/channel-f-no-content")
+    set_tests_properties(channel_f_no_content PROPERTIES TIMEOUT 120)
+
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/production-media-refusal")
+    add_test(NAME production_media_refusal
+        COMMAND libretro_abi --production-media-refusal
+            "$<TARGET_FILE:impartialkid_libretro>"
+            "${CMAKE_CURRENT_BINARY_DIR}/tests/production-media-refusal")
+    set_tests_properties(production_media_refusal PROPERTIES TIMEOUT 120)
+
+    if(IMPARTIALKID_ENABLE_LIBFUTURO)
+        add_executable(libfuturo_source tests/libfuturo_consumer/main.c)
+        target_link_libraries(libfuturo_source PRIVATE libfuturo::libfuturo)
+        ik_enable_warnings(libfuturo_source)
+        add_dependencies(libfuturo_source impartialkid_fixture)
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+        add_test(NAME libfuturo_source
+            COMMAND libfuturo_source "${IK_FIXTURE}"
+                "${CMAKE_CURRENT_BINARY_DIR}/tests/libfuturo-source.result")
+
+        add_test(NAME libfuturo_relocated
+            COMMAND "${CMAKE_COMMAND}"
+                "-DCMAKE_COMMAND=${CMAKE_COMMAND}"
+                "-DSDK_BINARY_DIR=${CMAKE_BINARY_DIR}/libfuturo-build"
+                "-DSDK_SOURCE_DIR=${CMAKE_BINARY_DIR}/libfuturo-source"
+                "-DCONSUMER_SOURCE_DIR=${CMAKE_SOURCE_DIR}/tests/libfuturo_consumer"
+                "-DPROJECT_FIXTURE=${IK_FIXTURE}"
+                "-DSOURCE_RESULT=${CMAKE_CURRENT_BINARY_DIR}/tests/libfuturo-source.result"
+                "-DRELOCATION_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/tests/libfuturo-relocated-run"
+                "-DRELOCATION_EVIDENCE=${CMAKE_CURRENT_BINARY_DIR}/libfuturo-package-resolution.txt"
+                "-DPLAN_BUILD_DIR=${CMAKE_BINARY_DIR}"
+                -P "${CMAKE_SOURCE_DIR}/tests/libfuturo_relocated.cmake")
+
+        add_executable(libfuturo_content_contract
+            tests/libfuturo_content_contract.c)
+        target_link_libraries(libfuturo_content_contract PRIVATE libfuturo::libfuturo)
+        ik_enable_warnings(libfuturo_content_contract)
+        add_dependencies(libfuturo_content_contract impartialkid_fixture)
+        add_test(NAME libfuturo_content_contract
+            COMMAND libfuturo_content_contract "${IK_FIXTURE}")
+    endif()
+
+    add_test(NAME staged_diagnostic
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCMAKE_COMMAND=${CMAKE_COMMAND}"
+            "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+            "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+            "-DPREFIX=${CMAKE_CURRENT_BINARY_DIR}/tests/staged-diagnostic-prefix"
+            "-DBUILT_RUNNER_PATH=$<TARGET_FILE:impartialkid-diagnostic>"
+            "-DRUNNER_NAME=$<TARGET_FILE_NAME:impartialkid-diagnostic>"
+            "-DBUILT_MODULE_PATH=$<TARGET_FILE:impartialkid_libretro>"
+            "-DMODULE_NAME=$<TARGET_FILE_NAME:impartialkid_libretro>"
+            "-DINSTALL_BINDIR=${CMAKE_INSTALL_BINDIR}"
+            "-DINSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
+            "-DINSTALL_DATADIR=${CMAKE_INSTALL_DATADIR}"
+            "-DHARNESS=$<TARGET_FILE:libretro_abi>"
+            "-DBUILT_FIXTURE_PATH=${IK_FIXTURE}"
+            "-DEVIDENCE_FILE=${CMAKE_CURRENT_BINARY_DIR}/tests/staged-diagnostic-evidence.txt"
+            "-DSOURCE_IDENTITY=${IK_SOURCE_IDENTITY}"
+            "-DCMAKE_VERSION=${CMAKE_VERSION}"
+            "-DC_COMPILER=${CMAKE_C_COMPILER}"
+            "-DC_COMPILER_ID=${CMAKE_C_COMPILER_ID}"
+            "-DC_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION}"
+            "-DLIBFUTURO_REVISION=ee59aae281ff2d21a157c5aa2377197994fec559"
+            "-DNESTURBATOR_REVISION=2338608ab184f040620a30d17756f5e06a42d4e3"
+            "-DLIBRETRO_HEADER_REVISION=ae22debd425c33fe355ac2e51d9a140d7e8b3fa6"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/staged_diagnostic.cmake")
+    set_tests_properties(staged_diagnostic PROPERTIES TIMEOUT 180)
+
+    set(IK_REQUIRED_TESTS
+        channel_f_f8 channel_f_devices f8_reset_cart diagnostic_devices diagnostic_replay
+        machine_rule_negative_control libretro_abi channel_f_no_content
+        production_media_refusal staged_diagnostic)
+    if(IMPARTIALKID_ENABLE_LIBFUTURO)
+        list(APPEND IK_REQUIRED_TESTS
+            libfuturo_source libfuturo_relocated libfuturo_content_contract)
+    endif()
+    string(REPLACE ";" "\n" IK_REQUIRED_TESTS_LINES "${IK_REQUIRED_TESTS}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/required-tests.txt"
+        "${IK_REQUIRED_TESTS_LINES}\n")
+endif()

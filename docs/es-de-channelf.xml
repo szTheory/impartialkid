@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- Add this single system entry to ES-DE's local custom systems file. -->
+<systemList>
+  <system>
+    <name>channelf</name>
+    <fullname>Fairchild Channel F</fullname>
+    <path>%ROMPATH%/channelf</path>
+    <extension>.bin .BIN .rom .ROM .chf .CHF</extension>
+    <command label="Impartialkid (RetroArch)">&quot;%EMULATOR_RETROARCH%&quot; -L &quot;%CORE_RETROARCH%/impartialkid_libretro.so&quot; &quot;%ROMRAW%&quot;</command>
+    <platform>channelf</platform>
+    <theme>channelf</theme>
+  </system>
+</systemList>

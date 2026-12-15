@@ -1,0 +1,174 @@
+# Channel F NTSC media policy
+
+The original-profile libretro route accepts either Start Core or a positively
+identified raw ROM-only cartridge. It reads system firmware from the frontend's
+system directory and never logs owner paths or media bytes.
+
+## Firmware slots
+
+Place the two 1 KiB files in the frontend system directory:
+
+| Slot | Filename | Length | CRC-32/ISO-HDLC |
+|---|---|---:|---:|
+| PSU 1, address `0x0000` | `sl31253.rom` | 1024 | `04694ed9` |
+| PSU 2, address `0x0400` | `sl31254.rom` | 1024 | `9c047ba3` |
+
+The identifiers follow the NTSC ROM declarations in the [MAME Channel F
+driver at revision `954def46685cd0276671138fbd032036b1a771fb`](https://github.com/mamedev/mame/blob/954def46685cd0276671138fbd032036b1a771fb/src/mame/fairchild/channelf.cpp).
+The two CRCs identify expected dumps for compatibility; CRC-32 is not an
+authenticity check and collisions are possible. The firmware bytes are not
+included with the project. Each read is bounded to 1024 bytes plus one probe
+byte so a short file, extra data and read error are reported separately.
+
+The frontend receives a fixed, slot-specific message for unavailable system
+directory, missing file, short or long file, I/O error, or identity mismatch.
+Correct the named file in the frontend system directory and retry. A failed
+replacement leaves the active machine and its A/V profile selected.
+
+## Raw cartridge policy
+
+Raw `.bin`, `.rom` and `.chf` data is read from the in-memory libretro span.
+The `IKD1` marker continues to select the Phase 1 diagnostic route. Cartridge
+board type is not inferred from file length: there is no universal in-band
+board marker in the available metadata. Production accepts only exact
+published `(length, CRC-32)` identities for standard ROM-only boards.
+
+| Cartridge | Board | Length | CRC-32/ISO-HDLC | Policy |
+|---|---|---:|---:|---|
+| Videocart 1 | ROM-only | 2048 | `ff4768b0` | supported |
+| Video Whizball | ROM-only | 3072 | `65fdfe49` | supported |
+| Pro Football | ROM-only | 4096 | `a1ae99be` | supported |
+| Maze | RAM board | 2048 | `4d42b296` | known unsupported |
+| Maze, alternate dump | RAM board | 2048 | `0a948b61` | known unsupported |
+| Hangman | RAM board | 3072 | `9238d6ce` | known unsupported |
+| Ordtävling | RAM board | 3072 | `3a386e79` | known unsupported |
+| Rat' Mal | RAM board | 4096 | `87752425` | known unsupported |
+| Chess / Schach | RAM board | 6144 | `04fb6dce` | known unsupported |
+| Multicart | banked board | 262144 | `a1ecbd58` | known unsupported |
+| Multicart, earlier dump | banked board | 262144 | `ad4ebe3f` | known unsupported |
+
+The sizes, CRCs and board labels are published metadata facts from the
+[CC0-1.0 MAME Channel F software list at the same revision](https://github.com/mamedev/mame/blob/954def46685cd0276671138fbd032036b1a771fb/hash/channelf.xml).
+No software-list implementation or game bytes are included. The test module
+uses a separate generated identity table; those synthetic values are absent
+from the production module and are not installable.
+
+Refusal messages distinguish malformed or container input, a known RAM/banked
+board, an unknown board, and input beyond the media scan or mapped window. For
+unknown input, use a published ROM-only identity. For a known unsupported board,
+use a supported ROM-only cart. Container files must be extracted before load.
+
+## Address map and unpopulated reads
+
+The F8 user guide describes PSU memory and reset/address behavior. The Channel F
+driver declares PSU 1 at `0x0000–0x03ff`, PSU 2 at `0x0400–0x07ff`, and the
+program area from `0x0800` through `0xffff`. This leaves a maximum mapped cart
+span of 63,488 bytes. Known unsupported board tuples are checked before that
+smaller mapping limit; unknown content is scanned only up to 262,144 bytes.
+
+For empty or out-of-image cartridge reads, this implementation returns `0xff`
+as a deterministic idle convention. The F8 guide describes a bidirectional data
+bus but does not guarantee an electrical value for a floating, unpopulated
+socket. Therefore `0xff` is not claimed as a primary-source hardware
+measurement; physical qualification may refine it.
+
+## F3850 execution model
+
+The original profile implements the F3850 opcode families and W status bits
+from Fairchild's [F8 Guide to Programming (1976), opcode, status, ROMC and
+timing tables](https://www.bitsavers.org/components/fairchild/f8/67095664_F8_Guide_To_Programming_1976.pdf)
+and the [F8 User's Guide (May 1976)](https://bitsavers.trailing-edge.com/components/fairchild/f8/67095665B_F8_Users_Guide_May76.pdf).
+The native test checks every encoding and uses exact and one-Phi-short
+budgets for legal instructions. Generated programs cover all byte pairs for
+binary add and compare and all two-digit packed decimal pairs for AMD and ASD.
+The decimal instructions take their status from the binary sum, then correct
+each digit separately using its carry. PI and JMP leave the high byte of the
+target in the accumulator.
+
+The branch matrix covers every BT and BF condition mask and W value, all BR7
+low ISAR values, and offsets at and around the signed boundaries. ROMC 01 adds
+the signed offset to the displacement byte address. Untaken branches use
+ROMC 03 and advance past that byte. The console has no modeled external
+interrupt source, so DI and EI update the instruction-visible interrupt bit.
+
+One original guest cycle is one Phi period at 3,579,545 / 2 Hz. Instruction
+effects retire atomically; an instruction that crosses a frame boundary carries
+its Phi overrun into the next frame. The FVE100 board schematic identifies the
+colorburst source and horizontal/vertical divider paths ([Fairchild FVE100
+schematic, sheets 1–2](https://seanriddle.com/fairchild_schematics.pdf)). As a
+secondary raster comparison, the [MAME Channel F model](https://github.com/mamedev/mame/blob/954def46685cd0276671138fbd032036b1a771fb/src/mame/fairchild/channelf.cpp)
+uses a 3.579545 MHz color reference, 256 × 264 total raster and pixel clock
+3,579,545 × 8 / 7. These values yield 29,568 Phi periods per frame and
+60.5307 frames per second. This is a software timing model, not a physical
+console measurement.
+
+## Video and sound model
+
+The deterministic machine keeps a 128 × 64 logical backing plane and exposes a
+102 × 58 crop from logical cell `(4, 4)` with a 16:9 frontend aspect. This
+corresponds to the model's visible raster near `(8, 16)`, represented as two
+horizontal pixels and four raster lines per logical cell. The crop also agrees
+with the secondary [VESwiki resolution](https://channelf.se/veswiki/index.php?title=Resolution)
+and [video RAM notes](https://channelf.se/veswiki/index.php?title=VRAM). For each
+logical row, the high bits of cells 125 and 126 select the background among
+black, light blue, light gray and light green. A black-background line renders
+all three foreground codes white. The other line palettes render the same
+codes blue, red and green. The FVE100 schematic identifies the color-data and
+foreground/background paths. The palette values are deterministic digital
+approximations.
+
+The board's sound divider and selector paths motivate three deterministic
+square-wave periods of 1,820, 3,640 and 14,560 Phi periods. At the NTSC Phi
+rate these are about 983.4, 491.7 and 122.9 Hz. Selector `00` is silent. A P5
+write selects or retriggers a tone with a 50 ms linear envelope; the chosen
+shape, amplitude and decay are a reproducible software model of the board path,
+not measured speaker acoustics. The native API returns signed 16-bit mono at
+48 kHz; libretro duplicates the samples into stereo at the ABI edge. The exact
+rational frame average is 792.9857 samples, with 792 and 793 samples in the
+first two frames and 475,791 samples across 600 frames.
+
+Generated tests independently check VRAM strobe gating, palette cells, crop
+edges, active-low inputs, tone periods and decay, long-run sample counts, and
+reset/replay. The diagnostic profile retains its existing 128 × 64,
+60000/1001 video and audio behavior.
+
+## Controls and installed-frontend qualification
+
+Each hand is a separate libretro joypad port. Both ports map D-pad directions
+to movement, L/R to counter-clockwise/clockwise, and A/B to pull/push.
+Port 0 also maps L2 to TIME, R2 to HOLD, Select to MODE and Start to START.
+Static `RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS` entries label every action so
+the frontend can remap them. A disconnected hand stops polling only that port;
+the other controller and panel remain independent. The native API receives a
+typed state with four panel bits and eight bits per hand. Guest reads from
+port 4 return the column latch while the left hand is gated. Port 5 reads
+return the row and tone latch.
+
+No Deck, RetroArch owner session, physical console, or owner cartridge was
+observed during this plan. Use the following bounded smoke procedure on the
+installed frontend before claiming owner playability:
+
+1. With rewind, run-ahead and fast-forward off, load Start Core and each
+   supported ROM-only game you intend to qualify. Require recognizable content
+   within 10 seconds for each load.
+2. Run the supported cartridge continuously for 60 seconds. Record the
+   advertised cadence and frontend FPS at 15, 30 and 60 seconds. Each reading
+   must be within the larger of 1 FPS or 2% of 60.5307 FPS.
+3. Require no visible stall longer than 0.25 seconds and no audio underrun or
+   unintended gap longer than 0.25 seconds after initial load. If the frontend
+   has no underrun counter, repeatedly trigger sound at 15, 30 and 60 seconds;
+   each trigger must be audible without crackle or dropout. Record frontend
+   resampling settings if its UI exposes them.
+
+These checks are pending an installed-frontend observation; the generated
+native and dynamic-ABI tests do not establish Deck performance or physical
+hardware accuracy.
+
+## Sources
+
+- [Fairchild F8 User's Guide, May 1976](https://bitsavers.trailing-edge.com/components/fairchild/f8/67095665B_F8_Users_Guide_May76.pdf)
+- [Fairchild F8 Guide to Programming, 1976](https://www.bitsavers.org/components/fairchild/f8/67095664_F8_Guide_To_Programming_1976.pdf)
+- [Fairchild VES service manual](https://archive.org/details/Fairchild_VES_Service_Manual_1976_Fairchild)
+- [Fairchild FVE100 service schematic](https://seanriddle.com/fairchild_schematics.pdf)
+- [MAME Channel F driver and software list, revision `954def46685cd0276671138fbd032036b1a771fb`](https://github.com/mamedev/mame/tree/954def46685cd0276671138fbd032036b1a771fb)
+- [Libretro core development guidance](https://docs.libretro.com/development/cores/developing-cores/)

@@ -9,6 +9,12 @@ Impartialkid is a portable-C emulator project for the Fairchild Channel F.
 - Prioritize a qualified libfuturo route from the first usable machine slice.
   Keep libretro as the first owner-play route on RetroArch and ES-DE. Record
   exact artifacts and evidence for each host.
+- For future hands-on Deck checks, default to launching from ES-DE in Gaming
+  Mode through RetroArch Flatpak. Use the regular ES-DE game entry, verify
+  its launch command and pinned core, and isolate test saves and states.
+  Run the owner-local reference comparison and frontend relaunch check
+  before asking for a specific physical controller, audio, or frontend
+  observation that automation cannot settle.
 - Prefer a small release-ready vertical slice and early user feedback. Cover
   success, failure and boundary behavior. Use deterministic properties,
   meaningful mutation checks and independent references where they reveal bugs.
