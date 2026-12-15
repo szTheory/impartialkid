@@ -11,6 +11,8 @@ import json
 import os
 import pathlib
 import re
+import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -27,10 +29,15 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 TOOL_PATH = ROOT / "tools" / "setup-steam-deck.py"
 TEMPLATE_PATH = ROOT / "docs" / "es-de-channelf.xml"
 
-spec = importlib.util.spec_from_file_location("ik_setup", TOOL_PATH)
-tool = importlib.util.module_from_spec(spec)
-sys.modules["ik_setup"] = tool
-spec.loader.exec_module(tool)
+def load_tool(path):
+    spec = importlib.util.spec_from_file_location("ik_setup", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["ik_setup"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+tool = load_tool(TOOL_PATH)
 
 ARCHIVE_ROOT = "impartialkid-linux-x86_64"
 ARCHIVE_NAME = "impartialkid-linux-x86_64-" + "a" * 12 + "-run7-attempt1.tar.gz"
@@ -153,30 +160,99 @@ def make_candidate(tmp, *, core=CORE_BYTES, manifest_core=None, manifest_edit=No
     return path, sha256(path.read_bytes())
 
 
-def run_tool(home, argv, *, path_dirs=(), environ=None, euid=1000, system_exports=None,
-             production_identities=False):
-    """Run main() against a generated home with every host lookup redirected."""
+@contextlib.contextmanager
+def tool_environment(module, home, *, path_dirs=(), environ=None, euid=1000,
+                     system_exports=None, production_identities=False):
+    """Redirect every host lookup of the tool at a generated home."""
     with tempfile.TemporaryDirectory() as scratch:
         empty = pathlib.Path(scratch) / "empty"
         empty.mkdir()
-        output = io.StringIO()
         patched = {
             "HOME": str(home),
             "PATH": os.pathsep.join(str(entry) for entry in path_dirs) or str(empty),
             **(environ or {}),
         }
         with mock.patch.dict(os.environ, patched), \
-                mock.patch.object(tool, "SYSTEM_FLATPAK_EXPORTS",
+                mock.patch.object(module, "SYSTEM_FLATPAK_EXPORTS",
                                   pathlib.Path(system_exports or empty), create=True), \
                 (contextlib.nullcontext() if production_identities else
-                 mock.patch.object(tool, "FIRMWARE_CRC32", tuple(
+                 mock.patch.object(module, "FIRMWARE_CRC32", tuple(
                      zlib.crc32(data) for data in FIRMWARE.values()), create=True)), \
-                mock.patch.object(os, "geteuid", return_value=euid), \
-                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                mock.patch.object(os, "geteuid", return_value=euid):
             if "ESDE_APPDATA_DIR" not in (environ or {}):
                 os.environ.pop("ESDE_APPDATA_DIR", None)
+            yield
+
+
+MUTATING = ("open", "fsync", "replace", "mkdir", "unlink", "rmdir", "chmod", "fchmod")
+WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+
+@contextlib.contextmanager
+def instrumented(hook):
+    """Call hook(name, args) before each mutating os call of the tool."""
+    originals = {name: getattr(os, name) for name in MUTATING}
+
+    def wrap(name):
+        def call(*args, **kwargs):
+            flags = args[1] if len(args) > 1 else kwargs.get("flags", 0)
+            if name != "open" or flags & WRITE_FLAGS:
+                hook(name, args)
+            return originals[name](*args, **kwargs)
+        return call
+
+    for name in MUTATING:
+        setattr(os, name, wrap(name))
+    try:
+        yield
+    finally:
+        for name, original in originals.items():
+            setattr(os, name, original)
+
+
+def run_tool(home, argv, *, hook=None, **options):
+    """Run main() against a generated home with every host lookup redirected."""
+    output = io.StringIO()
+    with tool_environment(tool, home, **options), \
+            contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        with (instrumented(hook) if hook else contextlib.nullcontext()):
             code = tool.main([str(argument) for argument in argv])
     return code, output.getvalue()
+
+
+def driver(description):
+    """Run the tool in this process and SIGKILL it before mutating call kill_at."""
+    module = load_tool(pathlib.Path(description["tool"]))
+    calls = [0]
+
+    def hook(name, args):
+        calls[0] += 1
+        if calls[0] == description.get("kill_at"):
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    output = io.StringIO()
+    with tool_environment(module, description["home"],
+                          path_dirs=description["path_dirs"], environ=description["environ"],
+                          system_exports=description["exports"]), \
+            mock.patch.object(module, "FIRMWARE_CRC32", tuple(description["crcs"])), \
+            contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), \
+            instrumented(hook):
+        code = module.main(description["argv"])
+    sys.stdout.write(output.getvalue() + f"\ndriver-calls: {calls[0]}\n")
+    return code
+
+
+def drive(home, argv, kill_at=None):
+    """Run the tool in a child process; a negative code means it was killed."""
+    description = {
+        "tool": str(TOOL_PATH), "home": str(home), "path_dirs": [], "environ": {},
+        "exports": None, "crcs": [zlib.crc32(data) for data in FIRMWARE.values()],
+        "argv": [str(argument) for argument in argv], "kill_at": kill_at}
+    done = subprocess.run(
+        [sys.executable, "-B", str(pathlib.Path(__file__).resolve()), "--driver",
+         json.dumps(description)], capture_output=True, text=True, check=False)
+    calls = re.search(r"driver-calls: (\d+)", done.stdout)
+    return done.returncode, done.stdout + done.stderr, int(calls[1]) if calls else None
 
 
 def snapshot(home):
@@ -888,5 +964,319 @@ class EntryTests(Sandbox):
         self.assertEqual(set(after) - set(before), set())
 
 
+def clean_home(tmp):
+    return make_home(tempfile.mkdtemp(dir=tmp))
+
+
+def replace_home(tmp):
+    """A tree with a different core and a different Channel F entry; run with --replace."""
+    return make_home(tempfile.mkdtemp(dir=tmp), core=OLD_CORE, systems=systems_file(
+        COMMENT, MAME, entry(core="%CORE_RETROARCH%/other_libretro.so", label="Other core")))
+
+
+def installed_snapshot(tmp, make, extra):
+    """What the tree looks like after a complete, uninterrupted run."""
+    home = make(tmp)
+    archive, digest = make_candidate(tmp)
+    code, output = run_tool(home, [archive, "--sha256", digest, *extra])
+    assert code == 0, output
+    return snapshot(home)
+
+
+def profile(home, argv):
+    """The core, systems and journal state seen before each mutating call."""
+    seen = []
+
+    def digest_of(path):
+        return sha256(path.read_bytes()) if path.is_file() else None
+
+    def hook(name, args):
+        journal = home / STATE / "journal.json"
+        status = json.loads(journal.read_text())["status"] if journal.is_file() else None
+        seen.append((digest_of(home / CORE), digest_of(home / SYSTEMS_XML), status))
+
+    code, output = run_tool(home, argv, hook=hook)
+    assert code == 0, output
+    final = (digest_of(home / CORE), digest_of(home / SYSTEMS_XML))
+    return [{"core": core == final[0], "systems": systems == final[1], "status": status}
+            for core, systems, status in seen]
+
+
+def first_call(calls, wanted):
+    """The 1-based number of the first mutating call at which wanted holds."""
+    return next(number for number, state in enumerate(calls, 1) if wanted(state))
+
+
+class RecoverySandbox(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.archive, self.digest = make_candidate(self.tmp)
+
+    def argv(self, *extra):
+        return [self.archive, "--sha256", self.digest, *extra]
+
+    def killed(self, make=replace_home, extra=("--replace",), wanted=None):
+        """A tree whose installation was killed once wanted(state) became true."""
+        wanted = wanted or (lambda state: state["core"] and state["systems"]
+                            and state["status"] == "applying")
+        probe = make(self.tmp)
+        kill_at = first_call(profile(probe, self.argv(*extra)), wanted)
+        home = make(self.tmp)
+        start = snapshot(home)
+        code, output, _ = drive(home, self.argv(*extra), kill_at)
+        self.assertEqual(code, -signal.SIGKILL, output)
+        return home, start
+
+    def journal(self, home):
+        return json.loads((home / STATE / "journal.json").read_text())
+
+
+class RecoveryTests(RecoverySandbox):
+    def test_recover_with_nothing_to_recover(self):
+        before = snapshot(self.home)
+        code, output = run_tool(self.home, ["--recover"])
+        self.assertEqual(code, 0, output)
+        self.assertIn("Nothing to recover.", output)
+        self.assertEqual(snapshot(self.home), before)
+        self.assertFalse((self.home / STATE).exists())
+
+    def test_recover_cannot_be_combined(self):
+        for extra in ([self.archive], ["--sha256", self.digest], ["--replace"]):
+            with self.subTest(extra=extra):
+                self.assertEqual(run_tool(self.home, ["--recover", *extra])[0], 2)
+
+    def test_recover_restores_a_killed_run(self):
+        for make, extra in ((clean_home, ()), (replace_home, ("--replace",))):
+            with self.subTest(make.__name__):
+                home, start = self.killed(make, extra)
+                self.assertNotEqual(snapshot(home), start)
+                code, output = run_tool(home, ["--recover"])
+                self.assertEqual(code, 0, output)
+                self.assertIn("recovered", output.lower())
+                self.assertEqual(snapshot(home), start)
+                self.assertFalse((home / STATE / "journal.json").exists())
+                self.assertEqual(run_tool(home, ["--recover"])[1].count("Nothing to recover."), 1)
+
+    def test_a_normal_run_recovers_first_and_then_installs(self):
+        for make, extra in ((clean_home, ()), (replace_home, ("--replace",))):
+            with self.subTest(make.__name__):
+                home, _ = self.killed(make, extra)
+                code, output = run_tool(home, self.argv(*extra))
+                self.assertEqual(code, 0, output)
+                self.assertIn("recovered", output.lower())
+                self.assertEqual(snapshot(home), installed_snapshot(self.tmp, make, extra))
+                self.assertFalse((home / STATE / "journal.json").exists())
+
+    def test_a_file_the_owner_changed_is_never_overwritten(self):
+        home, start = self.killed()
+        target = home / SYSTEMS_XML
+        target.write_bytes(target.read_bytes() + b"<!-- the owner added this -->\n")
+        edited = target.read_bytes()
+        entries = {item["target"]: item for item in self.journal(home)["entries"]}
+        backup = entries[str(target)]["backup"]
+        code, output = run_tool(home, ["--recover"])
+        self.assertEqual(code, 3, output)
+        self.assertEqual(target.read_bytes(), edited)
+        self.assertEqual((home / CORE).read_bytes(), OLD_CORE)
+        self.assertIn(str(target), output)
+        self.assertIn(backup, output)
+        self.assertTrue((home / STATE / "journal.json").is_file())
+        self.assertEqual(pathlib.Path(backup).read_bytes(), systems_file(
+            COMMENT, MAME, entry(core="%CORE_RETROARCH%/other_libretro.so", label="Other core")))
+        shutil.copy(backup, target)
+        code, output = run_tool(home, ["--recover"])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(snapshot(home), start)
+
+    def test_a_created_file_the_owner_changed_is_kept(self):
+        home, _ = self.killed(clean_home, ())
+        target = home / CORE
+        target.write_bytes(b"owner build")
+        code, output = run_tool(home, ["--recover"])
+        self.assertEqual(code, 3, output)
+        self.assertEqual(target.read_bytes(), b"owner build")
+        self.assertIn(str(target), output)
+        self.assertTrue((home / STATE / "journal.json").is_file())
+
+    def test_missing_or_altered_backup_leaves_the_target_alone(self):
+        for label in ("missing", "altered"):
+            with self.subTest(label):
+                home, _ = self.killed()
+                target = home / SYSTEMS_XML
+                new = target.read_bytes()
+                backup = pathlib.Path({item["target"]: item["backup"]
+                                       for item in self.journal(home)["entries"]}[str(target)])
+                if label == "missing":
+                    backup.unlink()
+                else:
+                    backup.write_bytes(b"tampered")
+                code, output = run_tool(home, ["--recover"])
+                self.assertEqual(code, 3, output)
+                self.assertEqual(target.read_bytes(), new)
+                self.assertTrue((home / STATE / "journal.json").is_file())
+
+    def test_a_committed_journal_is_only_cleaned_up(self):
+        for make, extra in ((clean_home, ()), (replace_home, ("--replace",))):
+            with self.subTest(make.__name__):
+                home, _ = self.killed(make, extra, lambda state: state["status"] == "committed")
+                installed = snapshot(home)
+                saved = sorted((home / STATE / "backups").rglob("*")) \
+                    if (home / STATE / "backups").exists() else []
+                code, output = run_tool(home, ["--recover"])
+                self.assertEqual(code, 0, output)
+                self.assertEqual(snapshot(home), installed)
+                self.assertEqual(snapshot(home), installed_snapshot(self.tmp, make, extra))
+                self.assertFalse((home / STATE / "journal.json").exists())
+                self.assertEqual(sorted((home / STATE / "backups").rglob("*"))
+                                 if (home / STATE / "backups").exists() else [], saved)
+
+    def test_recovery_does_not_need_the_configuration(self):
+        home, start = self.killed()
+        (home / CONFIG).unlink()
+        code, output = run_tool(home, ["--recover"])
+        self.assertEqual(code, 0, output)
+        expected = dict(start)
+        del expected[CONFIG]
+        self.assertEqual(snapshot(home), expected)
+
+    def test_signals_during_apply_roll_back(self):
+        for name in ("SIGTERM", "SIGHUP"):
+            with self.subTest(name):
+                home = replace_home(self.tmp)
+                before = snapshot(home)
+                handlers = {number: signal.getsignal(number)
+                            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+                with mock.patch.object(tool, "verify_installed", side_effect=lambda plan:
+                                       os.kill(os.getpid(), getattr(signal, name))):
+                    code, output = run_tool(home, self.argv("--replace"))
+                self.assertEqual(code, 1, output)
+                self.assertEqual(snapshot(home), before)
+                self.assertFalse((home / STATE / "journal.json").exists())
+                self.assertEqual(handlers, {number: signal.getsignal(number)
+                                            for number in handlers})
+
+    def test_a_held_lock_refuses_before_touching_the_journal(self):
+        home, _ = self.killed()
+        journal = (home / STATE / "journal.json").read_bytes()
+        before = snapshot(home)
+        descriptor = os.open(home / STATE / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, descriptor)
+        fcntl_flock(descriptor)
+        for argv in (["--recover"], self.argv("--replace")):
+            code, output = run_tool(home, argv)
+            self.assertEqual(code, 1, output)
+            self.assertIn("another setup run is active", output)
+            self.assertEqual((home / STATE / "journal.json").read_bytes(), journal)
+            self.assertEqual(snapshot(home), before)
+
+    def test_cleanup_failure_after_commit_still_succeeds(self):
+        home = replace_home(self.tmp)
+
+        def hook(name, args):
+            if name == "unlink" and str(args[0]).endswith("journal.json"):
+                raise OSError("injected")
+
+        code, output = run_tool(home, self.argv("--replace"), hook=hook)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Warning", output)
+        self.assertEqual(snapshot(home), installed_snapshot(self.tmp, replace_home, ("--replace",)))
+        code, output = run_tool(home, ["--recover"])
+        self.assertEqual(code, 0, output)
+        self.assertFalse((home / STATE / "journal.json").exists())
+
+
+def fcntl_flock(descriptor):
+    import fcntl
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class CraftedJournalTests(RecoverySandbox):
+    TX = "20260101T000000Z-0123abcd"
+
+    def journal_for(self, home, **entry_edit):
+        temp = home / CORES / f".impartialkid_libretro.so.ik-setup-{self.TX}.tmp"
+        item = {"target": str(home / CORE), "existed": False, "mode": 0o644,
+                "old_sha256": None, "new_sha256": sha256(CORE_BYTES), "backup": None,
+                "temp": str(temp), "created_dirs": []}
+        item.update(entry_edit)
+        return {"version": 1, "transaction": self.TX, "status": "applying",
+                "replace": False, "entries": [item]}
+
+    def write(self, home, journal):
+        directory = home / STATE
+        directory.mkdir(parents=True, exist_ok=True)
+        data = journal if isinstance(journal, bytes) else json.dumps(journal).encode()
+        (directory / "journal.json").write_bytes(data)
+
+    def test_a_well_formed_journal_is_recovered(self):
+        self.write(self.home, self.journal_for(self.home))
+        put(self.home, CORE, CORE_BYTES)
+        code, output = run_tool(self.home, ["--recover"])
+        self.assertEqual(code, 0, output)
+        self.assertFalse((self.home / CORE).exists())
+        self.assertFalse((self.home / STATE / "journal.json").exists())
+
+    def test_crafted_journals_modify_nothing(self):
+        victim = put(self.tmp, "outside/victim.txt", b"owner data")
+        outside_dir = self.tmp / "outside" / "empty"
+        outside_dir.mkdir()
+        backups_dir = self.home / STATE / "backups" / self.TX
+        home = self.home
+        cases = {
+            "target outside": dict(target=str(victim),
+                                   new_sha256=sha256(victim.read_bytes()),
+                                   temp=str(victim.parent / f".victim.txt.ik-setup-{self.TX}.tmp")),
+            "relative target": dict(target="impartialkid_libretro.so"),
+            "target with parent steps": dict(target=str(home / CORES / ".." / "cores" / CORE_NAME)),
+            "temp is another file": dict(temp=str(victim)),
+            "temp in another directory": dict(temp=str(victim.parent / f".impartialkid_libretro.so.ik-setup-{self.TX}.tmp")),
+            "temp without the transaction": dict(temp=str(home / CORES / ".impartialkid_libretro.so.tmp")),
+            "backup outside": dict(existed=True, old_sha256=sha256(victim.read_bytes()),
+                                   backup=str(victim)),
+            "backup in a subdirectory": dict(backup=str(backups_dir / "x" / "core")),
+            "created directory elsewhere": dict(created_dirs=[str(outside_dir)]),
+            "created directory not an ancestor": dict(created_dirs=[str(home / "ES-DE")]),
+        }
+        for label, edit in cases.items():
+            with self.subTest(label):
+                self.write(home, self.journal_for(home, **edit))
+                before, journal = snapshot(home), (home / STATE / "journal.json").read_bytes()
+                outside = sorted(path.name for path in (self.tmp / "outside").rglob("*"))
+                for argv in (["--recover"], self.argv()):
+                    code, output = run_tool(home, argv)
+                    self.assertEqual(code, 3, output)
+                    self.assertEqual(victim.read_bytes(), b"owner data")
+                    self.assertTrue(outside_dir.is_dir())
+                    self.assertEqual(sorted(path.name for path in (self.tmp / "outside").rglob("*")),
+                                     outside)
+                    self.assertEqual((home / STATE / "journal.json").read_bytes(), journal)
+                    self.assertEqual(snapshot(home), before)
+
+    def test_unusable_journals_modify_nothing(self):
+        wrong = self.journal_for(self.home)
+        cases = {
+            "not json": b"{not json",
+            "not utf-8": b"\xff\xfe",
+            "not an object": b"[]",
+            "empty": b"",
+            "version": {**wrong, "version": 2},
+            "transaction": {**wrong, "transaction": "../../etc"},
+            "status": {**wrong, "status": "other"},
+            "entries": {**wrong, "entries": "x"},
+            "entry field": {**wrong, "entries": [{"target": str(self.home / CORE)}]},
+        }
+        for label, content in cases.items():
+            with self.subTest(label):
+                self.write(self.home, content)
+                before = snapshot(self.home)
+                code, output = run_tool(self.home, ["--recover"])
+                self.assertEqual(code, 3, output)
+                self.assertIn("journal", output)
+                self.assertEqual(snapshot(self.home), before)
+                self.assertTrue((self.home / STATE / "journal.json").is_file())
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--driver"]:
+        sys.exit(driver(json.loads(sys.argv[2])))
     unittest.main()
