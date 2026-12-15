@@ -566,13 +566,61 @@ def _sync_directory(path):
         os.close(descriptor)
 
 
+def planned_files(record, archive):
+    """The three files a staged directory holds, as bytes."""
+    name = record["archive_name"]
+    return {
+        name: archive,
+        "SHA256SUMS": f"{record['archive_sha256']}  {name}\n".encode(),
+        "provenance.json": json.dumps(record, indent=2, sort_keys=True).encode() + b"\n",
+    }
+
+
+def _read_existing(path, limit):
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(descriptor, "rb") as stream:
+        return stream.read(limit + 1)
+
+
+def same_staging(final, record, archive):
+    """True when the directory at final already holds exactly what this run would write."""
+    if final.is_symlink() or not final.is_dir():
+        return False
+    planned = planned_files(record, archive)
+    if sorted(os.listdir(final)) != sorted(planned):
+        return False
+    try:
+        for name, data in planned.items():
+            path = final / name
+            if path.is_symlink() or not path.is_file():
+                return False
+            found = _read_existing(path, len(data))
+            if name == "provenance.json":
+                old, new = json.loads(found.decode("utf-8")), json.loads(data.decode("utf-8"))
+                old.pop("verified_at", None)
+                new.pop("verified_at", None)
+                if old != new:
+                    return False
+            elif found != data:
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def stage(record, archive, stage_root):
-    """Write archive, checksum and provenance into a new directory with one rename."""
+    """Write archive, checksum and provenance into a new directory with one rename.
+
+    Returns (directory, written); written is False when an identical directory exists."""
     stem = record["archive_name"].removesuffix(".tar.gz")
     if not ARCHIVE_STEM.fullmatch(stem):
         raise StageFailed("the archive name is not a safe directory name")
     root = Path(stage_root)
     final = root / stem
+    if final.exists() or final.is_symlink():
+        if same_staging(final, record, archive):
+            return final, False
+        raise Refusal("stage-exists", f"{stem} is already staged with different content")
     created = []
     partial = None
     try:
@@ -584,26 +632,41 @@ def stage(record, archive, stage_root):
         for directory in reversed(missing):
             os.mkdir(directory, 0o700)
             created.append(directory)
-        if final.exists() or final.is_symlink():
-            raise Refusal("stage-exists", f"a staged directory already exists for {stem}")
         partial = root / (".partial-" + os.urandom(6).hex())
         os.mkdir(partial, 0o700)
-        name = record["archive_name"]
-        _write_new(partial / name, archive)
-        sums = f"{record['archive_sha256']}  {name}\n".encode()
-        _write_new(partial / "SHA256SUMS", sums)
-        provenance = json.dumps(record, indent=2, sort_keys=True).encode() + b"\n"
-        _write_new(partial / "provenance.json", provenance)
+        for name, data in planned_files(record, archive).items():
+            _write_new(partial / name, data)
         _sync_directory(partial)
         os.rename(partial, final)
         partial = None
         _sync_directory(root)
     except BaseException as error:
         _undo(partial, created)
-        if isinstance(error, (Refusal, KeyboardInterrupt)):
+        if isinstance(error, KeyboardInterrupt):
             raise
         raise StageFailed(f"staging failed and was undone: {error}") from error
-    return final
+    return final, True
+
+
+def check_stage_root(value):
+    """Resolve the staging directory and refuse anything outside an ignored .local tree."""
+    root = Path(os.path.abspath(CHECKOUT_ROOT))
+    local = root / ".local"
+    candidate = Path(os.path.abspath(root / value)) if value else root / STAGE_SUBDIR
+    if candidate.parts[:len(local.parts)] != local.parts or candidate == local:
+        raise Refusal("stage-root", "the staging directory must lie inside the checkout's .local")
+    here = root
+    for part in candidate.parts[len(root.parts):]:
+        here = here / part
+        try:
+            mode = os.lstat(here).st_mode
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(mode):
+            raise Refusal("stage-root", "the staging path passes through a symbolic link")
+        if not stat.S_ISDIR(mode):
+            raise Refusal("stage-root", "the staging path is not a directory")
+    return candidate
 
 
 def _undo(partial, created):
@@ -667,8 +730,8 @@ def main(argv=None):
     expected = Expected(int(args.artifact_id), int(args.run_id), int(args.run_attempt),
                         args.tag_target, args.archive_sha256, args.core_sha256,
                         args.container_sha256, args.tag_target)
-    stage_root = Path(args.stage_root) if args.stage_root else CHECKOUT_ROOT / STAGE_SUBDIR
     try:
+        stage_root = check_stage_root(args.stage_root)
         setup = load_setup_tool()
         facts = read_facts(repo, expected)
         verify_facts(expected, facts, setup)
@@ -678,14 +741,14 @@ def main(argv=None):
         record = verify(expected, facts, zip_bytes, setup, built=built)
         record["repo"] = repo
         record["verified_at"] = utc_now()
-        final = stage(record, built["archive"], stage_root)
+        final, written = stage(record, built["archive"], stage_root)
     except Refusal as error:
         print(f"Refused: {error.check}: {error.message}. Nothing was staged.", file=sys.stderr)
         return 1
     except StageFailed as error:
         print(f"Failed: {error}. Nothing was staged.", file=sys.stderr)
         return 1
-    print(f"Staged {final.name}")
+    print(f"Staged {final.name}" if written else f"{final.name} is already staged; nothing was written")
     print(f"  archive SHA-256: {record['archive_sha256']}")
     print(f"  core SHA-256:    {record['core_sha256']}")
     print("No tag, release or upload was made.")
