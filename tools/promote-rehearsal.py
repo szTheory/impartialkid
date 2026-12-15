@@ -63,7 +63,11 @@ class Refusal(Exception):
 
 
 class StageFailed(Exception):
-    """Writing the staging directory failed and was undone."""
+    """Writing the staging directory failed. leftovers lists what the undo could not remove."""
+
+    def __init__(self, message, leftovers=()):
+        super().__init__(message)
+        self.leftovers = tuple(leftovers)
 
 
 def load_setup_tool():
@@ -621,6 +625,7 @@ def stage(record, archive, stage_root):
         if same_staging(final, record, archive):
             return final, False
         raise Refusal("stage-exists", f"{stem} is already staged with different content")
+    _sweep_partials(root)
     created = []
     partial = None
     try:
@@ -638,14 +643,23 @@ def stage(record, archive, stage_root):
             _write_new(partial / name, data)
         _sync_directory(partial)
         os.rename(partial, final)
-        partial = final
-        _sync_directory(root)
         partial = None
     except BaseException as error:
-        _undo(partial, created)
+        leftovers = _undo(partial, created)
         if isinstance(error, KeyboardInterrupt):
+            if leftovers:
+                print(_leftover_text(leftovers), file=sys.stderr)
             raise
+        if leftovers:
+            raise StageFailed(f"staging failed ({error}) and could not be fully undone",
+                              leftovers) from error
         raise StageFailed(f"staging failed and was undone: {error}") from error
+    # The directory is in place. A sync failure is no reason to remove correct data.
+    try:
+        _sync_directory(root)
+    except OSError as error:
+        print(f"Warning: {stem} was written but its parent directory could not be synced: "
+              f"{error.strerror or error}", file=sys.stderr)
     return final, True
 
 
@@ -670,16 +684,65 @@ def check_stage_root(value):
     return candidate
 
 
-def _undo(partial, created):
+def _remove_flat(directory):
+    """Remove a directory of plain files; return [directory] when anything stayed behind."""
     try:
-        if partial is not None and partial.is_dir():
-            for entry in sorted(os.listdir(partial)):
-                os.unlink(partial / entry)
-            os.rmdir(partial)
-        for directory in reversed(created):
-            os.rmdir(directory)
+        if not stat.S_ISDIR(os.lstat(directory).st_mode):
+            return [directory]
+        entries = sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return []
     except OSError:
+        return [directory]
+    stuck = False
+    for entry in entries:
+        try:
+            os.unlink(directory / entry)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            stuck = True
+    try:
+        os.rmdir(directory)
+    except FileNotFoundError:
         pass
+    except OSError:
+        stuck = True
+    return [directory] if stuck else []
+
+
+def _undo(partial, created):
+    """Remove what a failed stage created; return the paths that could not be removed."""
+    left = _remove_flat(partial) if partial is not None else []
+    for directory in reversed(created):
+        try:
+            os.rmdir(directory)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            left.append(directory)
+    return left
+
+
+def _leftover_text(leftovers):
+    shown = ", ".join(os.path.relpath(path, CHECKOUT_ROOT) for path in leftovers)
+    return f"Leftover from the failed staging; remove by hand: {shown}"
+
+
+PARTIAL_NAME = re.compile(r"\.partial-[0-9a-f]{12}")
+
+
+def _sweep_partials(root):
+    """Remove .partial-* directories a killed run left in root; warn about any that stay."""
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return
+    for name in names:
+        if PARTIAL_NAME.fullmatch(name):
+            stuck = _remove_flat(root / name)
+            if stuck:
+                print("Warning: " + _leftover_text(stuck), file=sys.stderr)
 
 
 # Command line
@@ -858,7 +921,11 @@ def main(argv=None):
         print(f"Refused: {error.check}: {error.message}. Nothing was staged.", file=sys.stderr)
         return 1
     except StageFailed as error:
-        print(f"Failed: {error}. Nothing was staged.", file=sys.stderr)
+        if error.leftovers:
+            print(f"Failed: {error}.", file=sys.stderr)
+            print(_leftover_text(error.leftovers) + ".", file=sys.stderr)
+        else:
+            print(f"Failed: {error}. Nothing was staged.", file=sys.stderr)
         return 1
     print(f"Staged {final.name}" if written else f"{final.name} is already staged; nothing was written")
     print(f"  archive SHA-256: {record['archive_sha256']}")
