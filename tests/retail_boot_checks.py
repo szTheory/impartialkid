@@ -520,7 +520,11 @@ class LoadedCoreTests(unittest.TestCase):
 
         def bind_then_swap(path):
             library = original(path)
-            Path(path).write_bytes(b"swapped after the load")
+            # Replace the file with a new inode, as an installer would. Truncating
+            # a mapped library in place raises SIGBUS on Linux.
+            swapped = Path(path).with_name("swapped-after-the-load")
+            swapped.write_bytes(b"swapped after the load")
+            os.replace(swapped, path)
             return library
         with mock.patch.object(TRACE, "bind", bind_then_swap):
             report, _ = TRACE.trace(core, [PSU1, PSU2, CART], 2, None)
