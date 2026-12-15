@@ -242,10 +242,10 @@ def driver(description):
     return code
 
 
-def drive(home, argv, kill_at=None):
+def drive(home, argv, kill_at=None, tool_path=None):
     """Run the tool in a child process; a negative code means it was killed."""
     description = {
-        "tool": str(TOOL_PATH), "home": str(home), "path_dirs": [], "environ": {},
+        "tool": str(tool_path or TOOL_PATH), "home": str(home), "path_dirs": [], "environ": {},
         "exports": None, "crcs": [zlib.crc32(data) for data in FIRMWARE.values()],
         "argv": [str(argument) for argument in argv], "kill_at": kill_at}
     done = subprocess.run(
@@ -1393,6 +1393,92 @@ class FaultSweepTests(RecoverySandbox):
         self.assertIn("installed", output.lower())
         self.assertEqual(snapshot(home),
                          installed_snapshot(self.tmp, replace_home, self.argv("--replace")))
+
+
+def cmake_members():
+    text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    start = text.index('CMAKE_SYSTEM_NAME STREQUAL "Linux"')
+    block = text[start:text.index("\nendif()", start)]
+    members = set()
+    for call in re.findall(r"install\((.*?)\)\s*(?=install\(|$)", block, re.S):
+        if "linux-candidate" not in call:
+            continue
+        destination = re.search(r"DESTINATION\s+(\S+)", call)[1]
+        if call.lstrip().startswith("TARGETS impartialkid_libretro"):
+            members.add("lib/impartialkid_libretro.so")
+            continue
+        names = call.split("DESTINATION")[0].split()[1:]
+        members.update(name.rsplit("/", 1)[-1] if destination == "." else
+                       f"{destination}/{name.rsplit('/', 1)[-1]}" for name in names)
+    return members
+
+
+def workflow_members():
+    text = (ROOT / ".github" / "workflows" / "public-history.yml").read_text(encoding="utf-8")
+    payload = re.search(r"expected_payload='([^']*)'", text)
+    listed = re.findall(r'"\$root_name/([^"]+)"', text)
+    return {line.strip() for line in payload[1].splitlines() if line.strip()}, set(listed)
+
+
+def checker_literals():
+    text = (ROOT / "tools" / "check-linux-candidate.sh").read_text(encoding="utf-8")
+    prefix = '{root_name}/'
+    expected = re.search(r"\nexpected = \{(.*?)\n\}", text, re.S)[1]
+    limits = re.search(r"\nsize_limits = \{(.*?)\n\}", text, re.S)[1]
+    names = {item.split(prefix, 1)[1] for item in re.findall(r'f"[^"]+"', expected)
+             for item in [item.strip('f"')]}
+    sizes = {}
+    for line in limits.splitlines():
+        match = re.search(r'f"\{root_name\}/([^"]+)":\s*(.+?),?$', line.strip())
+        if match:
+            sizes[match[1]] = eval(match[2], {"__builtins__": {}})
+    return names, sizes
+
+
+class PackagingTests(Sandbox):
+    def test_every_member_list_names_the_same_eight(self):
+        wanted = set(tool.ARCHIVE_MEMBERS)
+        self.assertEqual(len(wanted), 8)
+        built = cmake_members()
+        self.assertTrue(built, "no linux-candidate installs found")
+        self.assertEqual(built | {"manifest.json"}, wanted)
+        payload, listed = workflow_members()
+        self.assertTrue(payload and listed, "no workflow member lists found")
+        self.assertEqual(payload | {"manifest.json"}, wanted)
+        self.assertEqual(listed, wanted)
+        names, sizes = checker_literals()
+        self.assertTrue(names and sizes, "no checker literals found")
+        self.assertEqual(names, wanted)
+        self.assertEqual(set(sizes), wanted)
+
+    def test_checker_size_limits_equal_the_tool_limits(self):
+        _, sizes = checker_literals()
+        self.assertEqual(sizes, dict(tool.ARCHIVE_MEMBERS))
+
+    def extracted_tool(self):
+        archive, digest = make_candidate(self.tmp)
+        target = self.tmp / "elsewhere"
+        target.mkdir()
+        with tarfile.open(archive) as bundle:
+            data = bundle.extractfile(f"{ARCHIVE_ROOT}/tools/setup-steam-deck.py").read()
+        copy = target / "setup-steam-deck.py"
+        copy.write_bytes(data)
+        return copy, archive, digest
+
+    def test_extracted_copy_answers_help_alone(self):
+        copy, _, _ = self.extracted_tool()
+        done = subprocess.run([sys.executable, "-B", str(copy), "--help"], cwd=copy.parent,
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for option in ("--sha256", "--replace", "--recover"):
+            self.assertIn(option, done.stdout)
+
+    def test_extracted_copy_installs_its_own_candidate(self):
+        copy, archive, digest = self.extracted_tool()
+        code, output, _ = drive(self.home, [archive, "--sha256", digest], tool_path=copy)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(sha256((self.home / CORE).read_bytes()), sha256(CORE_BYTES))
+        self.assertEqual(len(ET.parse(self.home / SYSTEMS_XML).getroot().findall("system")), 1)
 
 
 if __name__ == "__main__":

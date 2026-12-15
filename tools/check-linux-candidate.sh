@@ -250,6 +250,7 @@ expected = {
     f"{root_name}/docs/steam-deck.md",
     f"{root_name}/lib/impartialkid_libretro.so",
     f"{root_name}/manifest.json",
+    f"{root_name}/tools/setup-steam-deck.py",
 }
 size_limits = {
     f"{root_name}/LICENSE": 1024 * 1024,
@@ -259,6 +260,7 @@ size_limits = {
     f"{root_name}/docs/steam-deck.md": 2 * 1024 * 1024,
     f"{root_name}/lib/impartialkid_libretro.so": 16 * 1024 * 1024,
     f"{root_name}/manifest.json": 64 * 1024,
+    f"{root_name}/tools/setup-steam-deck.py": 256 * 1024,
 }
 
 with tarfile.open(archive, mode="r:gz") as bundle:

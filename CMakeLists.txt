@@ -72,6 +72,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         docs/es-de-channelf.xml
         DESTINATION docs
         COMPONENT linux-candidate)
+    install(FILES tools/setup-steam-deck.py
+        DESTINATION tools
+        COMPONENT linux-candidate)
 endif()
 
 install(TARGETS impartialkid-diagnostic
