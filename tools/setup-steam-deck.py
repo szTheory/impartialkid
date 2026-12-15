@@ -951,6 +951,9 @@ def apply_plan(plan, state_dir):
                "replace": plan.replace, "entries": []}
     kept = []
     try:
+        # Journal the transaction before any backup exists, so a kill after the first
+        # backup still leaves a journal that names (and recovery removes) its directory.
+        write_journal(state_dir, journal)
         for change in plan.changes:
             target = change.target
             temp = target.parent / f".{target.name}.ik-setup-{transaction}.tmp"
