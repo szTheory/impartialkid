@@ -97,9 +97,9 @@ def clean_text(data, limit=500):
     return ESCAPES.sub("", data.decode("utf-8", "replace")).strip()[:limit]
 
 
-def run_gh(endpoint, limit):
+def run_gh(endpoint, limit, flags=()):
     """Run one `gh api` GET and return stdout bytes, bounded by limit."""
-    command = list(GH_COMMAND) + ["api", endpoint]
+    command = list(GH_COMMAND) + ["api"] + list(flags) + [endpoint]
     environment = dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1")
     with tempfile.TemporaryFile() as errors:
         try:
@@ -638,8 +638,9 @@ def stage(record, archive, stage_root):
             _write_new(partial / name, data)
         _sync_directory(partial)
         os.rename(partial, final)
-        partial = None
+        partial = final
         _sync_directory(root)
+        partial = None
     except BaseException as error:
         _undo(partial, created)
         if isinstance(error, KeyboardInterrupt):
@@ -712,21 +713,132 @@ def parser():
         description="Verify and stage a CI candidate archive. Nothing is tagged, released or uploaded.")
     number = _shape(r"[1-9][0-9]*", "a number")
     sha = _shape(r"[0-9a-f]{64}", "a SHA-256")
-    ap.add_argument("--artifact-id", type=number, required=True)
-    ap.add_argument("--run-id", type=number, required=True)
-    ap.add_argument("--run-attempt", type=number, required=True)
-    ap.add_argument("--tag-target", type=_tag_target, required=True)
-    ap.add_argument("--archive-sha256", type=sha, required=True)
-    ap.add_argument("--core-sha256", type=sha, required=True)
+    ap.add_argument("--artifact-id", type=number)
+    ap.add_argument("--run-id", type=number)
+    ap.add_argument("--run-attempt", type=number)
+    ap.add_argument("--tag-target", type=_tag_target)
+    ap.add_argument("--archive-sha256", type=sha)
+    ap.add_argument("--core-sha256", type=sha)
     ap.add_argument("--container-sha256", type=sha)
     ap.add_argument("--repo", type=_repo)
     ap.add_argument("--stage-root")
+    ap.add_argument("--describe-run", type=number, metavar="RUN_ID",
+                    help="print the values of a finished run for copying; verifies nothing")
     return ap
 
 
+REHEARSAL_FLAGS = ("artifact_id", "run_id", "run_attempt", "tag_target", "archive_sha256",
+                   "core_sha256")
+EXCLUSIVE_FLAGS = REHEARSAL_FLAGS + ("container_sha256", "stage_root")
+
+
+def parse_arguments(argv):
+    ap = parser()
+    args = ap.parse_args(argv)
+    if args.describe_run is not None:
+        used = [name for name in EXCLUSIVE_FLAGS if getattr(args, name) is not None]
+        if used:
+            ap.error("--describe-run cannot be combined with rehearsal flags: "
+                     + ", ".join("--" + name.replace("_", "-") for name in used))
+    else:
+        missing = [name for name in REHEARSAL_FLAGS if getattr(args, name) is None]
+        if missing:
+            ap.error("missing " + ", ".join("--" + name.replace("_", "-") for name in missing))
+    return args
+
+
+# The read-only describe helper: values for the maintainer to copy, never used to verify.
+
+LOG_LIMIT = 16 * 1024 * 1024
+LOG_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z ")
+VERIFY_JOB = "verify-linux-candidate"
+
+
+def log_values(text, label):
+    """Every value printed for label as a full line, from log text with escapes removed."""
+    pattern = re.compile(rf"^\s*{re.escape(label)}:\s*(\S.*?)\s*$")
+    found = set()
+    for line in text.splitlines():
+        match = pattern.match(LOG_STAMP.sub("", line))
+        if match:
+            found.add(match[1])
+    return found
+
+
+def one_value(values, label, shape):
+    if len(values) != 1:
+        raise Refusal("describe-run", f"the verifier log has {len(values)} distinct values for "
+                      f"{label}, expected exactly 1")
+    (value,) = values
+    if not re.fullmatch(shape, value):
+        raise Refusal("describe-run", f"the verifier log value for {label} is malformed")
+    return value
+
+
+def describe_run(repo, run_id):
+    run = get_json(f"repos/{repo}/actions/runs/{run_id}")
+    if ident(run.get("id")) != run_id:
+        raise Refusal("describe-run", "the run record does not carry the requested run id")
+    for key, wanted in (("status", "completed"), ("conclusion", "success"), ("event", "push")):
+        if run.get(key) != wanted:
+            raise Refusal("describe-run", f"the run {key} is {run.get(key)!r}, expected {wanted!r}")
+    head, attempt = run.get("head_sha"), ident(run.get("run_attempt"))
+    if not (isinstance(head, str) and COMMIT_SHAPE.fullmatch(head)) or attempt is None:
+        raise Refusal("describe-run", "the run record lacks a head commit or attempt")
+    listing = get_json(f"repos/{repo}/actions/runs/{run_id}/artifacts")
+    items = listing.get("artifacts")
+    live = [item for item in items if isinstance(item, dict) and item.get("expired") is False] \
+        if isinstance(items, list) else []
+    if len(live) != 1:
+        raise Refusal("describe-run", f"the run has {len(live)} unexpired artifacts, expected 1")
+    artifact = live[0]
+    recorded = artifact.get("digest")
+    match = re.fullmatch(r"sha256:([0-9a-f]{64})", recorded) if isinstance(recorded, str) else None
+    artifact_id = ident(artifact.get("id"))
+    if not match or artifact_id is None:
+        raise Refusal("describe-run", "the artifact record lacks an id or sha256 digest")
+    jobs = get_json(jobs_endpoint(repo, run_id, attempt)).get("jobs")
+    verifiers = [job for job in jobs if isinstance(job, dict) and job.get("name") == VERIFY_JOB] \
+        if isinstance(jobs, list) else []
+    job_id = ident(verifiers[0].get("id")) if len(verifiers) == 1 else None
+    if job_id is None:
+        raise Refusal("describe-run", f"the run has no single {VERIFY_JOB} job to read")
+    raw = run_gh(f"repos/{repo}/actions/jobs/{job_id}/logs", LOG_LIMIT, ("--allow-escape-sequences",))
+    text = ESCAPES.sub("", raw.decode("utf-8", "replace"))
+    archive = one_value(log_values(text, "EXPECTED_ARCHIVE_SHA256"), "EXPECTED_ARCHIVE_SHA256",
+                        r"[0-9a-f]{64}")
+    core = one_value(log_values(text, "EXPECTED_CORE_SHA256"), "EXPECTED_CORE_SHA256",
+                     r"[0-9a-f]{64}")
+    seen = {m[1] for line in text.splitlines()
+            for m in [re.fullmatch(r"SHA256 digest of downloaded artifact is ([0-9a-f]{64})",
+                                   LOG_STAMP.sub("", line).strip())] if m}
+    if seen and seen != {match[1]}:
+        raise Refusal("describe-run", "the verifier log and the artifact record disagree "
+                      "about the container digest")
+    return [
+        f"--artifact-id {artifact_id}",
+        f"--run-id {run_id}",
+        f"--run-attempt {attempt}",
+        f"--tag-target {head}",
+        f"--archive-sha256 {archive}",
+        f"--core-sha256 {core}",
+        f"--container-sha256 {match[1]}",
+    ]
+
+
 def main(argv=None):
-    args = parser().parse_args(argv)
+    args = parse_arguments(argv)
     repo = args.repo or REPO
+    if args.describe_run is not None:
+        try:
+            lines = describe_run(repo, args.describe_run)
+        except Refusal as error:
+            print(f"Refused: {error.check}: {error.message}.", file=sys.stderr)
+            return 1
+        print("\n".join(lines))
+        print("These values come from the producer's own job log and the run record; "
+              "they verify nothing by themselves. Nothing was written.")
+        return 0
     expected = Expected(int(args.artifact_id), int(args.run_id), int(args.run_attempt),
                         args.tag_target, args.archive_sha256, args.core_sha256,
                         args.container_sha256, args.tag_target)
