@@ -315,7 +315,8 @@ class Env:
         return code, out.getvalue(), err.getvalue()
 
 
-def snapshot(root):
+def snapshot(root, directory_times=False):
+    """Every entry with type, mode, content digest and mtime; directory mtimes on request."""
     result = {}
     for directory, names, files in os.walk(root):
         for name in names + files:
@@ -324,7 +325,9 @@ def snapshot(root):
             body = sha256(path.read_bytes()) if stat.S_ISREG(info.st_mode) else ""
             result[path.relative_to(root).as_posix()] = (stat.S_IFMT(info.st_mode),
                                                          stat.S_IMODE(info.st_mode), body,
-                                                         info.st_mtime_ns)
+                                                         info.st_mtime_ns
+                                                         if directory_times or not stat.S_ISDIR(info.st_mode)
+                                                         else None)
     return result
 
 
@@ -843,11 +846,11 @@ class StagingTests(unittest.TestCase):
         truth = Truth()
         with Env() as env:
             self.assertEqual(env.run(truth)[0], 0)
-            before = snapshot(env.stage_root)
+            before = snapshot(env.stage_root, directory_times=True)
             code, out, err = env.run(truth, now="2027-02-02T00:00:00Z")
             self.assertEqual((code, err), (0, ""))
             self.assertIn("already staged", out)
-            self.assertEqual(snapshot(env.stage_root), before)
+            self.assertEqual(snapshot(env.stage_root, directory_times=True), before)
 
     def test_different_content_at_the_final_path_is_refused(self):
         truth = Truth()
@@ -978,6 +981,195 @@ class ReadOnlyTests(unittest.TestCase):
                          "tools/check-linux-candidate.sh"):
             self.assertNotIn("promote-rehearsal", (ROOT / relative).read_text(encoding="utf-8"),
                              relative)
+
+
+MUTATING = ("open", "fsync", "rename", "mkdir", "unlink", "rmdir", "chmod", "fdopen")
+WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+
+@contextlib.contextmanager
+def instrumented(hook):
+    """Call hook(name) before each mutating os call of the tool."""
+    originals = {name: getattr(os, name) for name in MUTATING}
+
+    def wrap(name):
+        def call(*args, **kwargs):
+            flags = args[1] if len(args) > 1 else kwargs.get("flags", 0)
+            if name != "open" or flags & WRITE_FLAGS:
+                hook(name)
+            return originals[name](*args, **kwargs)
+        return call
+
+    for name in MUTATING:
+        setattr(os, name, wrap(name))
+    try:
+        yield
+    finally:
+        for name, original in originals.items():
+            setattr(os, name, original)
+
+
+class FaultSweepTests(unittest.TestCase):
+    def prepared(self):
+        truth = Truth()
+        built = {}
+        record = tool.verify(truth.expected(), truth.facts(), truth.zip, tool.load_setup_tool(),
+                             built=built)
+        record["repo"] = REPO
+        record["verified_at"] = "2026-01-01T00:00:00Z"
+        return truth, record, built["archive"]
+
+    def sweep(self, make_root):
+        truth, record, archive = self.prepared()
+        events = []
+        with tempfile.TemporaryDirectory() as scratch:
+            base = pathlib.Path(os.path.realpath(scratch))
+            root = make_root(base / "count")
+            with instrumented(events.append):
+                final, written = tool.stage(record, archive, root)
+            self.assertTrue(written)
+            self.assertEqual(sorted(path.name for path in final.iterdir()),
+                             sorted([truth.name, "SHA256SUMS", "provenance.json"]))
+        for failing in range(len(events)):
+            with tempfile.TemporaryDirectory() as scratch:
+                base = pathlib.Path(os.path.realpath(scratch))
+                root = make_root(base / "run")
+                before = snapshot(base)
+                counter = []
+
+                def hook(name, target=failing):
+                    counter.append(name)
+                    if len(counter) == target + 1:
+                        raise OSError(5, f"injected failure in {name}")
+
+                with instrumented(hook), self.subTest(call=failing, name=events[failing]):
+                    with self.assertRaises(tool.StageFailed):
+                        tool.stage(record, archive, root)
+                    self.assertEqual(snapshot(base), before)
+        return events
+
+    def test_failure_at_every_staging_step_leaves_nothing(self):
+        def existing(path):
+            path.mkdir()
+            return path / "stage"
+        def prepared_root(path):
+            root = existing(path)
+            root.mkdir()
+            return root
+        events = self.sweep(prepared_root)
+        first_fsync = events.index("fsync")
+        self.assertGreater(len(events) - 1, first_fsync + 1,
+                           "the sweep never failed after the archive file was written")
+        self.assertIn("rename", events)
+
+    def test_failure_leaves_no_created_parent_directories(self):
+        def missing(path):
+            path.mkdir()
+            return path / "one" / "two"
+        events = self.sweep(missing)
+        self.assertEqual(events[:2], ["mkdir", "mkdir"])
+
+
+def describe_log(truth, *, archive=None, core=None, container=None, extra=()):
+    stamp = "2026-01-01T00:00:00.1234567Z"
+    archive = archive or sha256(truth.tarball)
+    core = core or truth.core_sha
+    lines = [f"{stamp} \x1b[36;1mEXPECTED_ARCHIVE_SHA256: \x1b[0m{archive}",
+             f"{stamp} \x1b[36;1mEXPECTED_CORE_SHA256: \x1b[0m{core}",
+             f"{stamp}   EXPECTED_RUN_ID: {RUN_ID}",
+             f"{stamp} EXPECTED_ARCHIVE_SHA256: {archive}",
+             f"{stamp} EXPECTED_CORE_SHA256: {core}"]
+    lines.append(f"{stamp} SHA256 digest of downloaded artifact is {container or sha256(truth.zip)}")
+    lines.extend(f"{stamp} {line}" for line in extra)
+    return "\r\n".join(lines) + "\r\n"
+
+
+class DescribeRunTests(unittest.TestCase):
+    JOB_ID = 555
+
+    def routes(self, truth, *, run=None, artifacts=None, log=None, jobs=None):
+        base = f"repos/{REPO}/actions"
+        record = {"id": int(RUN_ID), "status": "completed", "conclusion": "success",
+                  "event": "push", "run_attempt": int(ATTEMPT), "head_sha": HEAD}
+        record.update(run or {})
+        listing = {"artifacts": [truth.artifact] if artifacts is None else artifacts}
+        job_list = {"jobs": [{"name": "linux-candidate", "id": 1, "run_attempt": int(ATTEMPT)},
+                             {"name": "verify-linux-candidate", "id": self.JOB_ID,
+                              "run_attempt": int(ATTEMPT)}] if jobs is None else jobs}
+        return {
+            f"{base}/runs/{RUN_ID}": {"json": record},
+            f"{base}/runs/{RUN_ID}/artifacts": {"json": listing},
+            f"{base}/runs/{RUN_ID}/attempts/{ATTEMPT}/jobs?per_page=100": {"json": job_list},
+            f"{base}/jobs/{self.JOB_ID}/logs": {"text": describe_log(truth) if log is None else log},
+        }
+
+    def describe(self, truth=None, **routes):
+        truth = truth or Truth()
+        with Env() as env:
+            before = snapshot(env.stage_root)
+            result = env.run(truth, ["--describe-run", RUN_ID, "--repo", REPO],
+                             edit=lambda table: table.update(self.routes(truth, **routes)))
+            self.assertEqual(snapshot(env.stage_root), before)
+            return result
+
+    def test_values_are_printed_as_copyable_flags(self):
+        truth = Truth()
+        code, out, err = self.describe(truth)
+        self.assertEqual((code, err), (0, ""))
+        lines = [line for line in out.splitlines() if line.startswith("--")]
+        self.assertEqual(lines, [
+            f"--artifact-id {ARTIFACT_ID}", f"--run-id {RUN_ID}", f"--run-attempt {ATTEMPT}",
+            f"--tag-target {HEAD}", f"--archive-sha256 {sha256(truth.tarball)}",
+            f"--core-sha256 {truth.core_sha}", f"--container-sha256 {sha256(truth.zip)}"])
+        self.assertIn("verify nothing by themselves", out)
+
+    def test_the_log_call_is_the_only_one_with_a_flag(self):
+        start = len(CALLS)
+        self.describe()
+        flagged = [call for call in CALLS[start:] if len(call) > 2]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0][1], "--allow-escape-sequences")
+        self.assertTrue(flagged[0][-1].endswith("/logs"))
+
+    def test_unsafe_or_ambiguous_runs_print_no_flag_lines(self):
+        truth = Truth()
+        other = flip_hex(sha256(truth.tarball))
+        second = Truth(artifact_edit=set_key("id", 9102)).artifact
+        expired = dict(truth.artifact, expired=True)
+        cases = {
+            "two values for one name": dict(log=describe_log(
+                truth, extra=[f"EXPECTED_ARCHIVE_SHA256: {other}"])),
+            "name missing": dict(log=describe_log(truth).replace("EXPECTED_CORE_SHA256", "OTHER")),
+            "uppercase value": dict(log=describe_log(truth, core=truth.core_sha.upper())),
+            "container line differs": dict(log=describe_log(truth, container=other)),
+            "run not successful": dict(run={"conclusion": "failure"}),
+            "run not a push": dict(run={"event": "workflow_dispatch"}),
+            "run not completed": dict(run={"status": "in_progress"}),
+            "run id differs": dict(run={"id": 1}),
+            "no artifact": dict(artifacts=[]),
+            "only an expired artifact": dict(artifacts=[expired]),
+            "two artifacts": dict(artifacts=[truth.artifact, second]),
+            "no verifier job": dict(jobs=[]),
+        }
+        for label, routes in cases.items():
+            with self.subTest(label):
+                code, out, err = self.describe(truth, **routes)
+                self.assertEqual(code, 1, err)
+                self.assertEqual(refused_check(err), "describe-run")
+                self.assertFalse([line for line in out.splitlines() if line.startswith("--")])
+
+    def test_escape_sequences_never_reach_the_output(self):
+        code, out, err = self.describe()
+        self.assertNotIn("\x1b", out + err)
+
+    def test_describe_run_cannot_be_combined_with_rehearsal_flags(self):
+        with Env() as env:
+            for extra in (["--artifact-id", ARTIFACT_ID], ["--stage-root", str(env.stage_root)],
+                          ["--archive-sha256", "a" * 64]):
+                with self.subTest(extra):
+                    code, out, err = env.run(Truth(), ["--describe-run", RUN_ID] + extra)
+                    self.assertEqual(code, 2)
+        self.assertFalse((pathlib.Path(env.fixtures) / "calls.log").exists())
 
 
 def tearDownModule():
