@@ -591,9 +591,9 @@ def same_staging(final, record, archive):
     if final.is_symlink() or not final.is_dir():
         return False
     planned = planned_files(record, archive)
-    if sorted(os.listdir(final)) != sorted(planned):
-        return False
     try:
+        if sorted(os.listdir(final)) != sorted(planned):
+            return False
         for name, data in planned.items():
             path = final / name
             if path.is_symlink() or not path.is_file():
@@ -627,7 +627,7 @@ def stage(record, archive, stage_root):
         raise Refusal("stage-exists", f"{stem} is already staged with different content")
     _sweep_partials(root)
     created = []
-    partial = None
+    partial = claimed = None
     try:
         missing = []
         probe = root
@@ -642,10 +642,20 @@ def stage(record, archive, stage_root):
         for name, data in planned_files(record, archive).items():
             _write_new(partial / name, data)
         _sync_directory(partial)
+        # mkdir claims the name atomically; rename then only ever replaces our own empty
+        # directory, never one another run created, because rename refuses a non-empty target
+        # and mkdir refuses an existing one.
+        try:
+            os.mkdir(final, 0o700)
+        except FileExistsError:
+            raise Refusal("stage-exists", f"{stem} appeared while it was being staged") from None
+        claimed = final
         os.rename(partial, final)
-        partial = None
+        partial = claimed = None
     except BaseException as error:
-        leftovers = _undo(partial, created)
+        leftovers = _undo(partial, created, claimed)
+        if isinstance(error, Refusal) and not leftovers:
+            raise
         if isinstance(error, KeyboardInterrupt):
             if leftovers:
                 print(_leftover_text(leftovers), file=sys.stderr)
@@ -677,6 +687,9 @@ def check_stage_root(value):
             mode = os.lstat(here).st_mode
         except FileNotFoundError:
             break
+        except OSError as error:
+            raise Refusal("stage-root", "the staging path cannot be inspected: "
+                          f"{error.strerror or 'an OS error'}") from None
         if stat.S_ISLNK(mode):
             raise Refusal("stage-root", "the staging path passes through a symbolic link")
         if not stat.S_ISDIR(mode):
@@ -711,9 +724,16 @@ def _remove_flat(directory):
     return [directory] if stuck else []
 
 
-def _undo(partial, created):
+def _undo(partial, created, claimed=None):
     """Remove what a failed stage created; return the paths that could not be removed."""
     left = _remove_flat(partial) if partial is not None else []
+    if claimed is not None:
+        try:
+            os.rmdir(claimed)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            left.append(claimed)
     for directory in reversed(created):
         try:
             os.rmdir(directory)
