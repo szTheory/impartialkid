@@ -56,10 +56,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Refresh the Ubuntu 22.04 candidate compiler
+      - name: Install the Deck-qualified compiler revision
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --only-upgrade gcc-11
+          # Use the signed archive snapshot that contains the compiler used for Deck qualification.
+          sources="$RUNNER_TEMP/impartialkid-compiler.list"
+          printf '%s\n' 'deb [check-valid-until=no signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261214T000000Z/ jammy-security main' > "$sources"
+          snapshot=(-o "Dir::Etc::sourcelist=$sources" -o 'Dir::Etc::sourceparts=-')
+          sudo apt-get "${snapshot[@]}" update
+          sudo apt-get "${snapshot[@]}" install --yes --no-install-recommends gcc-11=11.4.0-1ubuntu1~22.04.4
       - name: Build and assemble the fixed Linux candidate
         id: package
         shell: bash
