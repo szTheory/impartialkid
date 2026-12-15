@@ -17,12 +17,14 @@ Exit status: 0 pass, 1 refusal or violation, 2 usage.
 """
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
 import os
 import re
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -116,6 +118,39 @@ def check_core_pin(core_bytes, expected):
     if digest != expected:
         raise Refusal("core SHA-256 does not match the required pin")
     return digest
+
+
+@contextlib.contextmanager
+def private_core_copy(core_bytes, pin):
+    """Yield the path of a private copy of the pinned bytes, hashed as written.
+
+    The copy lives in a 0700 directory under .local, so the file that is hashed
+    here is the file the trace tool loads and no other process can swap it."""
+    base = CHECKOUT_ROOT / ".local" / "retail-boot"
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(prefix="core-", dir=base))
+    except OSError:
+        raise Refusal("a private directory for the core could not be made") from None
+    path = directory / "core.so"
+    try:
+        try:
+            os.chmod(directory, 0o700)
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(core_bytes)
+            copied = read_bounded(path, MAX_CORE_BYTES)
+        except OSError:
+            raise Refusal("the private copy of the core could not be written") from None
+        if hashlib.sha256(copied).hexdigest() != pin:
+            raise Refusal("the private copy of the core does not match the required pin")
+        yield path
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        with contextlib.suppress(OSError):
+            os.rmdir(directory)
 
 
 def evaluate(observed, bounds):
@@ -285,7 +320,7 @@ def parse(argv):
     return options, media, safe_report_dir(report)
 
 
-def run_title(options, name, title, images, pin):
+def run_title(core, options, name, title, images, pin):
     bounds = {**title["bounds"], "cart_size": title["size"]}
     frames = bounds["frames"]
     press_frame = bounds["press_frame"]
@@ -296,7 +331,7 @@ def run_title(options, name, title, images, pin):
                   "max_response_frames": frames - press_frame}
     press = (tuple(bounds["press"]), press_frame, bounds["press_hold"])
     try:
-        observed, digests = observe(options.core, images, press, frames)
+        observed, digests = observe(core, images, press, frames)
     except (OSError, AttributeError):
         raise Refusal("the core could not be loaded on this host; the pinned core "
                       "needs a Linux x86-64 host") from None
@@ -336,10 +371,11 @@ def main(argv=None):
         names = list(TITLES) if options.title == "all" else [options.title]
         carts = {name: load_cart(media, TITLES[name]) for name in names}
         documents = []
-        for name in names:
-            document, violations = run_title(options, name, TITLES[name],
-                                             [*firmware, carts[name]], pin)
-            documents.append((name, document, violations))
+        with private_core_copy(core_bytes, pin) as core:
+            for name in names:
+                document, violations = run_title(core, options, name, TITLES[name],
+                                                 [*firmware, carts[name]], pin)
+                documents.append((name, document, violations))
     except Refusal as error:
         print(f"refused: {error}", file=sys.stderr)
         return 1

@@ -485,6 +485,83 @@ class InputAssertionReportingTests(unittest.TestCase):
                          (10, 5, 5))
 
 
+class LoadedCoreTests(unittest.TestCase):
+    """The bytes that are pinned are the bytes that are loaded."""
+
+    def private_workspace(self):
+        workspace = Workspace(self)
+        core = workspace.root / ".local" / "candidate.so"
+        core.write_bytes(Path(CORE).read_bytes())
+        return Workspace(self, core=core), core
+
+    def test_the_core_is_loaded_from_a_private_copy_of_the_pinned_bytes(self):
+        workspace, core = self.private_workspace()
+        original = CHECK.TRACE.trace
+        seen = []
+
+        def spy(path, *args, **kwargs):
+            seen.append((Path(path), stat.S_IMODE(Path(path).parent.stat().st_mode),
+                         stat.S_IMODE(Path(path).stat().st_mode),
+                         hashlib.sha256(Path(path).read_bytes()).hexdigest()))
+            return original(path, *args, **kwargs)
+        with mock.patch.object(CHECK.TRACE, "trace", spy):
+            code, out, err = workspace.run(title="videocart-1")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(len(seen), 3)
+        for path, directory_mode, file_mode, digest in seen:
+            self.assertNotEqual(path, core)
+            self.assertEqual((directory_mode, file_mode, digest), (0o700, 0o600, workspace.digest))
+        self.assertFalse(seen[0][0].parent.exists())
+
+    def test_the_reported_digest_is_taken_before_the_load(self):
+        workspace, core = self.private_workspace()
+        original = TRACE.bind
+        pinned = hashlib.sha256(core.read_bytes()).hexdigest()
+
+        def bind_then_swap(path):
+            library = original(path)
+            Path(path).write_bytes(b"swapped after the load")
+            return library
+        with mock.patch.object(TRACE, "bind", bind_then_swap):
+            report, _ = TRACE.trace(core, [PSU1, PSU2, CART], 2, None)
+        self.assertEqual(report["core_sha256"], pinned)
+
+    def test_a_swap_after_the_pin_check_does_not_change_what_runs(self):
+        workspace, core = self.private_workspace()
+        original = CHECK.check_core_pin
+
+        def pin_then_swap(data, expected):
+            digest = original(data, expected)
+            core.write_bytes(b"swapped after the pin check")
+            return digest
+        with mock.patch.object(CHECK, "check_core_pin", pin_then_swap):
+            code, out, err = workspace.run(title="videocart-1")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(len(workspace.report_files()), 1)
+
+    def test_a_copy_that_does_not_hash_to_the_pin_is_refused_before_running(self):
+        workspace, _ = self.private_workspace()
+        original = CHECK.read_bounded
+
+        def corrupted(path, limit):
+            data = original(path, limit)
+            return b"x" + data[1:] if path.name == "core.so" else data
+        with mock.patch.object(CHECK, "read_bounded", corrupted), \
+                mock.patch.object(CHECK.TRACE, "trace", side_effect=AssertionError("ran")):
+            code, _, err = workspace.run(title="videocart-1")
+        self.assertEqual(code, 1)
+        self.assertIn("private copy", err)
+        self.assertEqual(workspace.report_files(), [])
+
+    def test_the_private_copy_is_removed_after_a_failed_run(self):
+        workspace, _ = self.private_workspace()
+        base = workspace.root / ".local" / "retail-boot"
+        with mock.patch.object(CHECK.TRACE, "trace", side_effect=ValueError("boom")):
+            code, _, err = workspace.run(title="videocart-1")
+        self.assertEqual(code, 1)
+        self.assertEqual(list(base.iterdir()), [])
+
+
 class BoundsTests(unittest.TestCase):
     @staticmethod
     def at_limit(bounds, size):
