@@ -119,10 +119,11 @@ approximations.
 
 The board's sound divider and selector paths motivate three deterministic
 square-wave periods of 1,820, 3,640 and 14,560 Phi periods. At the NTSC Phi
-rate these are about 983.4, 491.7 and 122.9 Hz. Selector `00` is silent. A P5
-write selects or retriggers a tone with a 50 ms linear envelope; the chosen
-shape, amplitude and decay are a reproducible software model of the board path,
-not measured speaker acoustics. The native API returns signed 16-bit mono at
+rate these are about 983.4, 491.7 and 122.9 Hz. Selector `00` is silent. A
+transition from silence to an active selector starts a 50 ms linear envelope.
+Row writes and changes between active selectors leave the envelope running.
+The shape, amplitude and decay model the board circuit. Speaker acoustics
+still need hardware measurement. The native API returns signed 16-bit mono at
 48 kHz; libretro duplicates the samples into stereo at the ABI edge. The exact
 rational frame average is 792.9857 samples, with 792 and 793 samples in the
 first two frames and 475,791 samples across 600 frames.

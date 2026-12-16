@@ -223,8 +223,12 @@ static void update_device_latch(ik_machine *machine, uint8_t port, uint8_t value
         if (machine->original_profile) {
             machine->tone_selector = (uint8_t)((value >> 6u) & 0x03u);
             machine->tone_enabled = machine->tone_selector != 0u;
-            machine->tone_envelope_remaining = machine->tone_enabled ?
-                IK_CHANNEL_F_TONE_DECAY_PHI : 0u;
+            /* The envelope gate distinguishes silence from any active tone. */
+            if (!machine->tone_enabled) {
+                machine->tone_envelope_remaining = 0u;
+            } else if ((previous & 0xc0u) == 0u) {
+                machine->tone_envelope_remaining = IK_CHANNEL_F_TONE_DECAY_PHI;
+            }
         } else {
             machine->tone_enabled = (value & 0xc0u) != 0u;
         }

@@ -1176,56 +1176,16 @@ static int test_original_input_ports(void)
     return 1;
 }
 
-static int build_tone_program(guest_program *program, uint8_t selector, int retrigger)
+static int build_tone_program(guest_program *program, uint8_t selector)
 {
-    size_t loop;
     memset(program, 0, sizeof(*program));
-    if (!emit_li(program, (uint8_t)(selector << 6u)) || !emit_outs(program, 5u)) return 0;
-    if (retrigger) {
-        /* BR back to OUTS 5 while preserving the selector in A. */
-        return emit(program, 0x90u) && emit(program, 0xfeu);
-    }
-    if (!emit(program, 0x29u) || !emit(program, 0u) || !emit(program, 6u) ||
-        !emit(program, 0x2bu)) return 0;
-    loop = program->size;
-    return emit(program, 0x29u) && emit(program, (uint8_t)(loop >> 8u)) &&
-           emit(program, (uint8_t)loop);
-}
-
-static int collect_tone(uint8_t selector, size_t frame_count, int16_t *all_samples,
-                        size_t *out_sample_count)
-{
-    guest_program program;
-    ik_machine *machine = NULL;
-    ik_run_result result;
-    uint8_t video[IK_CHANNEL_F_VIDEO_WIDTH * IK_CHANNEL_F_VIDEO_HEIGHT * 3u];
-    int16_t frame_audio[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
-    ik_video_info video_info;
-    ik_audio_info audio_info;
-    size_t total = 0u;
-    size_t frame;
-
-    if (!build_tone_program(&program, selector, 1) ||
-        !make_program_machine(program.bytes, program.size, 0x03ffu, 0u, &machine)) return 0;
-    for (frame = 0u; frame < frame_count; ++frame) {
-        if (!run_frame(machine, &result, video, sizeof(video), &video_info,
-                       frame_audio, IK_AUDIO_MAX_SAMPLES_PER_FRAME, &audio_info) ||
-            total + audio_info.sample_count > frame_count * IK_AUDIO_MAX_SAMPLES_PER_FRAME) {
-            ik_machine_destroy(machine);
-            return 0;
-        }
-        memcpy(all_samples + total, frame_audio,
-               audio_info.sample_count * sizeof(frame_audio[0]));
-        total += audio_info.sample_count;
-    }
-    *out_sample_count = total;
-    ik_machine_destroy(machine);
-    return 1;
+    /* Select the tone once, then branch back to the branch instruction. */
+    return emit_li(program, (uint8_t)(selector << 6u)) && emit_outs(program, 5u) &&
+           emit(program, 0x90u) && emit(program, 0xffu);
 }
 
 static int test_original_audio_and_frame_schedule(void)
 {
-    static int16_t all_samples[60u * IK_AUDIO_MAX_SAMPLES_PER_FRAME];
     static const double frequency[4] = {0.0, 3579545.0 / 3640.0,
                                         3579545.0 / 7280.0,
                                         3579545.0 / 29120.0};
@@ -1241,7 +1201,7 @@ static int test_original_audio_and_frame_schedule(void)
     {
         guest_program program;
         ik_machine *machine = NULL;
-        if (!build_tone_program(&program, 0u, 1) ||
+        if (!build_tone_program(&program, 0u) ||
             !make_program_machine(program.bytes, program.size, 0x03ffu, 0u, &machine) ||
             !run_frame(machine, &result, video, sizeof(video), &video_info,
                        frame_audio, IK_AUDIO_MAX_SAMPLES_PER_FRAME, &audio_info)) {
@@ -1258,34 +1218,51 @@ static int test_original_audio_and_frame_schedule(void)
     }
 
     for (selector = 1u; selector <= 3u; ++selector) {
-        size_t count = 0u;
+        guest_program program;
+        ik_machine *machine = NULL;
         size_t transitions = 0u;
+        size_t first = 0u;
+        size_t last = 0u;
         size_t index;
         int previous_sign = 0;
         double observed;
-        if (!collect_tone((uint8_t)selector, 60u, all_samples, &count)) {
-            return fail("retriggered tone program did not produce 60 frames", selector);
+        if (!build_tone_program(&program, (uint8_t)selector) ||
+            !make_program_machine(program.bytes, program.size, 0x03ffu, 0u, &machine) ||
+            !run_frame(machine, &result, video, sizeof(video), &video_info,
+                       frame_audio, IK_AUDIO_MAX_SAMPLES_PER_FRAME, &audio_info)) {
+            if (machine != NULL) ik_machine_destroy(machine);
+            return fail("tone selector did not produce a first frame", selector);
         }
-        for (index = 0u; index < count; ++index) {
-            int sign = all_samples[index] > 0 ? 1 : (all_samples[index] < 0 ? -1 : 0);
-            if (sign != 0 && previous_sign != 0 && sign != previous_sign) ++transitions;
+        ik_machine_destroy(machine);
+        for (index = 0u; index < audio_info.sample_count; ++index) {
+            int sign = frame_audio[index] > 0 ? 1 : (frame_audio[index] < 0 ? -1 : 0);
+            if (sign != 0 && previous_sign != 0 && sign != previous_sign) {
+                if (transitions == 0u) first = index;
+                last = index;
+                ++transitions;
+            }
             if (sign != 0) previous_sign = sign;
         }
-        observed = (double)transitions * 48000.0 / (2.0 * (double)count);
-        if (transitions < 20u || fabs(observed - frequency[selector]) >
-            frequency[selector] * 0.01) {
-            fprintf(stderr, "tone selector %u transitions=%zu samples=%zu observed=%.4f expected=%.4f\n",
-                    selector, transitions, count, observed, frequency[selector]);
-            return fail("tone period count fell outside the 1 percent derived range", selector);
+        if (transitions < 3u) return fail("tone selector produced too few edges", selector);
+        observed = (double)(transitions - 1u) * IK_AUDIO_SAMPLE_RATE /
+                   (2.0 * (double)(last - first));
+        if (fabs(observed - frequency[selector]) > frequency[selector] * 0.01) {
+            fprintf(stderr, "tone selector %u observed=%.4f expected=%.4f\n",
+                    selector, observed, frequency[selector]);
+            return fail("tone period fell outside the 1 percent derived range", selector);
         }
     }
 
     {
-        guest_program program;
         ik_machine *machine = NULL;
-        size_t silent_tail = 0u;
-        if (!build_tone_program(&program, 1u, 0) ||
-            !make_program_machine(program.bytes, program.size, 0x03ffu, 0u, &machine)) {
+        int heard_initial_tone = 0;
+        int heard_after_decay = 0;
+        /* Toggle the row bits repeatedly while selector 1 stays active. */
+        const uint8_t alternating_rows[] = {
+            0x20u, 0x40u, 0xb5u, 0x20u, 0x41u, 0xb5u, 0x29u, 0u, 0u
+        };
+        if (!make_program_machine(alternating_rows, sizeof(alternating_rows),
+                                  0x03ffu, 0u, &machine)) {
             if (machine != NULL) ik_machine_destroy(machine);
             return fail("non-retriggered tone fixture setup failed", 1u);
         }
@@ -1296,24 +1273,25 @@ static int test_original_audio_and_frame_schedule(void)
                 ik_machine_destroy(machine);
                 return fail("decaying tone did not advance frame", 1u);
             }
-            sample_total += audio_info.sample_count;
-            if (frame >= 4u) {
-                for (sample = 0u; sample < audio_info.sample_count; ++sample) {
-                    if (frame_audio[sample] == 0) ++silent_tail;
-                }
+            for (sample = 0u; sample < audio_info.sample_count; ++sample) {
+                if (frame_audio[sample] == 0) continue;
+                if (frame == 0u) heard_initial_tone = 1;
+                if (frame == 4u) heard_after_decay = 1;
             }
         }
-        if (silent_tail != audio_info.sample_count) {
-            ik_machine_destroy(machine);
-            return fail("one-shot tone did not decay to silence in the documented window", 1u);
-        }
         ik_machine_destroy(machine);
+        if (!heard_initial_tone) {
+            return fail("row-only writes suppressed the initial tone", 1u);
+        }
+        if (heard_after_decay) {
+            return fail("row-only writes kept the tone audible after the decay window", 1u);
+        }
     }
 
     {
         guest_program program;
         ik_machine *machine = NULL;
-        if (!build_tone_program(&program, 1u, 1) ||
+        if (!build_tone_program(&program, 1u) ||
             !make_program_machine(program.bytes, program.size, 0x03ffu, 0u, &machine)) {
             if (machine != NULL) ik_machine_destroy(machine);
             return fail("long-run frame fixture setup failed", 1u);
@@ -1429,7 +1407,7 @@ int main(int argc, char **argv)
             !test_media_load_and_rejected_replacement(1)) return EXIT_FAILURE;
         puts("ok 1 - VRAM strobe, two-cell line palette, RGB foreground, and active crop match witnesses");
         puts("ok 2 - controller gating and coordinate latch readback match literal witnesses");
-        puts("ok 3 - tone selectors, retrigger/decay, and 600-frame PCM schedule match derived bounds");
+        puts("ok 3 - tone selectors, row-write decay, and 600-frame PCM schedule match derived bounds");
         puts("ok 4 - cold reset from dirty state reproduces the same original A/V frame");
         puts("ok 5 - the native load owns both firmware slots and the optional cart, and refusal preserves play");
         return EXIT_SUCCESS;
