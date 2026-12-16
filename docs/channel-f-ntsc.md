@@ -36,6 +36,7 @@ published `(length, CRC-32)` identities for standard ROM-only boards.
 | Cartridge | Board | Length | CRC-32/ISO-HDLC | Policy |
 |---|---|---:|---:|---|
 | Videocart 1 | ROM-only | 2048 | `ff4768b0` | supported |
+| Videocart 2 (Desert Fox / Shooting Gallery) | ROM-only | 2048 | `1570934b` | supported |
 | Video Whizball | ROM-only | 3072 | `65fdfe49` | supported |
 | Pro Football | ROM-only | 4096 | `a1ae99be` | supported |
 | Maze | RAM board | 2048 | `4d42b296` | known unsupported |

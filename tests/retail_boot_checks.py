@@ -241,13 +241,15 @@ class IdentityTests(unittest.TestCase):
         with self.assertRaises(CHECK.UsageError):
             CHECK.parse(["--core", "x"])
 
-    def test_production_table_matches_the_public_header(self):
+    def test_retained_title_identities_match_the_public_header(self):
         header = HEADER.read_text()
         carts = re.search(r"ik_cf_standard_carts\[\] = \{(.*?)\};", header, re.S).group(1)
         rows = [(int(size), int(crc, 16)) for size, crc in
                 re.findall(r"\{(\d+)u, UINT32_C\((0x[0-9a-f]+)\)\}", carts)]
         table = [(row["size"], row["crc"]) for row in CHECK.TITLES.values()]
-        self.assertEqual(table, rows)
+        # The retained replay tool's `all` mode has its own fixed title set.
+        for identity in table:
+            self.assertIn(identity, rows)
         production = re.search(r"production\[2\] = \{(.*?)\};", header, re.S).group(1)
         firmware = [int(value, 16) for value in re.findall(r"UINT32_C\((0x[0-9a-f]+)\)", production)]
         self.assertEqual([crc for _, _, _, crc in CHECK.FIRMWARE], firmware)

@@ -821,6 +821,59 @@ cleanup:
     return ok;
 }
 
+static int check_production_cart_policy(const core_api *api)
+{
+    static const char firmware_refusal[] = "PSU 1 sl31253.rom identity mismatch";
+    static const char board_refusal[] = "cart uses a RAM or banked board";
+    static const struct {
+        const char *name;
+        size_t size;
+        uint32_t crc32;
+        uint8_t suffix[4];
+        const char *diagnostic;
+    } cases[] = {
+        /* Synthetic zero-filled data with a four-byte CRC witness. */
+        {"Videocart 1", 2048u, UINT32_C(0xff4768b0),
+         {0x7fu, 0x68u, 0xd0u, 0x1eu}, firmware_refusal},
+        {"Video Whizball", 3072u, UINT32_C(0x65fdfe49),
+         {0xd4u, 0x85u, 0xf4u, 0x24u}, firmware_refusal},
+        {"Pro Football", 4096u, UINT32_C(0xa1ae99be),
+         {0x9bu, 0x20u, 0xe5u, 0x9eu}, firmware_refusal},
+        {"unknown 2 KiB cart", 2048u, UINT32_C(0xf1e8ba9e),
+         {0u, 0u, 0u, 0u}, "cart board is unknown"},
+        {"Maze RAM board", 2048u, UINT32_C(0x4d42b296),
+         {0x15u, 0x7au, 0x82u, 0x5au}, board_refusal},
+        {"banked multicart", 262144u, UINT32_C(0xa1ecbd58),
+         {0xadu, 0x55u, 0x85u, 0xe5u}, board_refusal},
+        {"Videocart 2", 2048u, UINT32_C(0x1570934b),
+         {0x62u, 0x37u, 0x60u, 0xaeu}, firmware_refusal}
+    };
+    struct retro_game_info game = {0};
+    size_t i;
+
+    game.path = "generated-policy-witness.bin";
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint8_t *data = (uint8_t *)calloc(cases[i].size, sizeof(*data));
+        if (data == NULL) return fail("could not allocate production cart policy witness");
+
+        game.data = data;
+        game.size = cases[i].size;
+        memcpy(data + game.size - sizeof(cases[i].suffix),
+               cases[i].suffix, sizeof(cases[i].suffix));
+        frontend.last_log[0] = '\0';
+        if (ik_cf_crc32(data, game.size) != cases[i].crc32 ||
+            api->load(&game) ||
+            strstr(frontend.last_log, cases[i].diagnostic) == NULL) {
+            fprintf(stderr, "%s: expected %s, observed %s\n",
+                    cases[i].name, cases[i].diagnostic, frontend.last_log);
+            free(data);
+            return fail("production cart policy witness failed");
+        }
+        free(data);
+    }
+    return 1;
+}
+
 static int run_production_media_refusal(const char *production_path,
                                         const char *directory)
 {
@@ -864,6 +917,7 @@ static int run_production_media_refusal(const char *production_path,
         (void)fail("production module accepted a generated cart identity");
         goto cleanup;
     }
+    if (!check_production_cart_policy(&api)) goto cleanup;
     if (!remove_file(directory, "sl31253.rom") || api.load(NULL) ||
         strstr(frontend.last_log, "PSU 1 sl31253.rom is missing") == NULL) {
         (void)fail("absent firmware did not produce the slot-specific refusal");

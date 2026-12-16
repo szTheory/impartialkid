@@ -70,6 +70,7 @@ static int ik_cf_firmware_crc_allowed(unsigned role, uint32_t crc)
 
 static const ik_cf_identity ik_cf_standard_carts[] = {
     {2048u, UINT32_C(0xff4768b0)}, /* Videocart 1 */
+    {2048u, UINT32_C(0x1570934b)}, /* Videocart 2 */
     {3072u, UINT32_C(0x65fdfe49)}, /* Video Whizball */
     {4096u, UINT32_C(0xa1ae99be)}  /* Pro Football */
 };
