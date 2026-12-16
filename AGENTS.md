@@ -19,6 +19,12 @@ Impartialkid is a portable-C emulator project for the Fairchild Channel F.
   success, failure and boundary behavior. Use deterministic properties,
   meaningful mutation checks and independent references where they reveal bugs.
   Minimize discoveries into ordinary regression tests.
+- On every CI/CD run or rerun, review job and step timings, queue delays, and
+  failure logs during the run and at completion. Look for critical-path delays,
+  duplicate work, low-value tests, and cheap checks that expose failures sooner.
+  Before removing or narrowing a check, identify where its unique coverage and
+  diagnostics are preserved or why they are obsolete. Make low-risk improvements
+  within scope and record opportunities that need separate approval.
 - Keep owner data, firmware, game files and raw playtest logs in `.local/` or
   outside the checkout. Commit only deliberately publishable, rights-cleared
   materials. Read [maintainer workflow](docs/maintainer-workflow.md) before
