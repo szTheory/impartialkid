@@ -101,17 +101,15 @@ Linux x86-64 core natively, so run it on a Linux x86-64 host or in a Linux
 container, not on macOS.
 
 Video Whizball's first cartridge fetch and first mixed frame limits come from
-recorded qualification evidence. The other numeric limits are structural: they
-catch a boot that never fetches the cartridge, never draws, stops early or
-differs between cold launches, and they catch ignored scripted input where a
-response bound is calibrated. Record tighter calibrated bounds during live
-qualification with `--observe`.
+recorded qualification evidence. Videocart 1 and Pro Football use boot limits
+calibrated on the pinned core with `--observe`. Videocart 1 also requires a frame
+change within 60 frames of the panel Start press. All three cases check that the
+requested frames complete and the two cold launches match.
 
 The check copies the pinned core into a private directory under `.local/`,
 confirms the copy hashes to the pin and loads that copy, so the bytes that were
-pinned are the bytes that run. While no title has a calibrated response bound,
-a pass prints `input: not asserted` for each title: the boot was checked and
-the scripted input was not judged.
+pinned are the bytes that run. Video Whizball and Pro Football report
+`input: not asserted` on a boot pass.
 
 Public CI runs these scripts only against generated media and a generated
 identity table. A pass there does not show that the owner's cartridges boot.

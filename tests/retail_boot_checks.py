@@ -266,16 +266,19 @@ class IdentityTests(unittest.TestCase):
                     CHECK.check_identity(bytes([data[5] ^ 1]).join([data[:5], data[6:]]),
                                          title["label"], title["size"], title["crc"])
 
-    def test_whizball_row_is_evidence_backed_and_others_are_structural(self):
-        whizball = CHECK.TITLES["video-whizball"]["bounds"]
-        self.assertEqual((whizball["frames"], whizball["max_first_cart_fetch_frame"],
-                          whizball["first_cart_fetch_address"], whizball["max_first_mixed_frame"]),
-                         (300, 1, 0x0802, 293))
-        for name in ("videocart-1", "pro-football"):
-            self.assertIsNone(CHECK.TITLES[name]["bounds"]["first_cart_fetch_address"])
-            self.assertEqual(CHECK.TITLES[name]["bounds"]["frames"], 240)
-        for title in CHECK.TITLES.values():
-            self.assertFalse(title["bounds"]["response_required"])
+    def test_production_rows_are_calibrated_or_evidence_backed(self):
+        rows = {name: CHECK.TITLES[name]["bounds"] for name in CHECK.TITLES}
+        keys = ("frames", "max_first_cart_fetch_frame", "first_cart_fetch_address",
+                "max_first_mixed_frame")
+        expected = {"videocart-1": (240, 1, 0x0802, 100),
+                    "video-whizball": (300, 1, 0x0802, 293),
+                    "pro-football": (240, 1, 0x0802, 200)}
+        for name, values in expected.items():
+            self.assertEqual(tuple(rows[name][key] for key in keys), values, name)
+        self.assertEqual((rows["videocart-1"]["press"], rows["videocart-1"]["press_frame"],
+                          rows["videocart-1"]["press_hold"],
+                          rows["videocart-1"]["max_response_frames"]),
+                         ((CHECK.PANEL_START, 0, 0), 120, 20, 60))
 
     def test_module_registration_precedes_execution(self):
         for path in (ROOT / "tools" / "check-retail-boot.py", Path(__file__)):
@@ -293,6 +296,44 @@ class IdentityTests(unittest.TestCase):
 
 
 class RunThroughTests(unittest.TestCase):
+    def test_production_limits_accept_boundary_observations_and_reject_regressions(self):
+        production_bounds = {name: title["bounds"] for name, title in CHECK.TITLES.items()}
+        workspace = Workspace(self)
+        cases = (
+            ("videocart-1", 240, 100, 60, "response_frames", 61, "input response"),
+            ("video-whizball", 300, 293, None, "first_mixed_frame", 294, "first mixed frame"),
+            ("pro-football", 240, 200, None, "first_mixed_frame", 201, "first mixed frame"),
+        )
+        for name, frames, mixed_frame, response, field, late, diagnostic in cases:
+            with self.subTest(title=name):
+                workspace.titles[name]["bounds"] = production_bounds[name]
+                observed = {
+                    "frames_completed": frames,
+                    "stop_reason": "frame",
+                    "first_cart_fetch_frame": 1,
+                    "first_cart_fetch_address": 0x0802,
+                    "first_mixed_frame": mixed_frame,
+                    "repeat_equal": True,
+                    "response_frames": response,
+                    "response_frame": 120 + response if response is not None else None,
+                }
+                digests = [workspace.digest] * 3
+                with mock.patch.object(CHECK, "observe", return_value=(observed, digests)):
+                    code, out, err = workspace.run(title=name)
+                self.assertEqual((code, err), (0, ""), out)
+
+                regressions = [(field, late, diagnostic)]
+                if response is not None:
+                    regressions.append(("first_mixed_frame", mixed_frame + 1, "first mixed frame"))
+                for field, late, diagnostic in regressions:
+                    delayed = {**observed, field: late}
+                    if field == "response_frames":
+                        delayed["response_frame"] = 120 + late
+                    with mock.patch.object(CHECK, "observe", return_value=(delayed, digests)):
+                        code, _, err = workspace.run(title=name)
+                    self.assertEqual(code, 1)
+                    self.assertIn(diagnostic, err)
+
     def test_pinned_generated_run_passes_with_reports_and_no_media_bytes(self):
         workspace = Workspace(self)
         code, out, err = workspace.run()
@@ -474,9 +515,9 @@ class InputAssertionReportingTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(out.splitlines(), ["videocart-1: pass"])
 
-    def test_every_production_title_reports_input_as_not_asserted(self):
+    def test_only_videocart_1_asserts_its_input_response(self):
         for name, title in CHECK.TITLES.items():
-            self.assertFalse(title["bounds"]["response_required"], name)
+            self.assertEqual(title["bounds"]["response_required"], name == "videocart-1", name)
 
     def test_frames_override_recomputes_the_response_window(self):
         workspace = Workspace(self)

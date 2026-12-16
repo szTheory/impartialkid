@@ -6,12 +6,11 @@ Pins the core by SHA-256 (there is no default pin), checks the firmware pair and
 each cartridge by exact size and CRC-32, then runs the core through its native
 interface and asserts bounds on the boot and on the response to scripted input.
 
-The numeric limits for Videocart 1 and Pro Football are structural limits;
-tighter calibrated values are recorded during live qualification. Video
-Whizball's boot limits come from already recorded evidence and its input
-response is not asserted. Use --observe to record measurements without asserting
-the bounds. Reports hold measurements only: no media bytes, pixels or
-per-frame hashes.
+Videocart 1 and Pro Football have boot limits calibrated with --observe on the
+pinned core, and Videocart 1 also asserts its response to the panel Start press.
+Video Whizball uses its earlier boot limits. Use --observe to record
+measurements without asserting the bounds. Reports hold measurements only,
+with no media bytes, pixels or per-frame hashes.
 
 Exit status: 0 pass, 1 refusal or violation, 2 usage.
 """
@@ -71,13 +70,23 @@ def structural_bounds(frames):
 
 
 # Sizes and CRC-32 values come from the public standard cartridge table.
-# Videocart 1 and Pro Football carry structural limits only. Video Whizball
-# uses recorded evidence: the cartridge was first fetched at 0x0802 on frame 1
-# and the complete court was drawn by frame 293.
+# Videocart 1 and Pro Football use limits observed on the pinned core: the
+# cartridge was first fetched at 0x0802 on frame 1. The mixed-frame limits
+# allow margin beyond the observed frames 78 (Videocart 1) and 158 (Pro Football).
+# Videocart 1 bounds the Start response at 60 frames, observed at 44.
+# Video Whizball keeps the earlier boot limit based on the completed court at 293.
 TITLES = {
     "videocart-1": {
         "label": "Videocart 1", "file": "videocart-1.bin",
-        "size": 2048, "crc": 0xff4768b0, "bounds": structural_bounds(240),
+        "size": 2048, "crc": 0xff4768b0,
+        "bounds": {
+            **structural_bounds(240),
+            "max_first_cart_fetch_frame": 1,
+            "first_cart_fetch_address": 0x0802,
+            "max_first_mixed_frame": 100,
+            "max_response_frames": 60,
+            "response_required": True,
+        },
     },
     "video-whizball": {
         "label": "Video Whizball", "file": "video-whizball.bin",
@@ -91,7 +100,13 @@ TITLES = {
     },
     "pro-football": {
         "label": "Pro Football", "file": "pro-football.bin",
-        "size": 4096, "crc": 0xa1ae99be, "bounds": structural_bounds(240),
+        "size": 4096, "crc": 0xa1ae99be,
+        "bounds": {
+            **structural_bounds(240),
+            "max_first_cart_fetch_frame": 1,
+            "first_cart_fetch_address": 0x0802,
+            "max_first_mixed_frame": 200,
+        },
     },
 }
 
