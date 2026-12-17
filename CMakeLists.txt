@@ -213,6 +213,9 @@ if(BUILD_TESTING)
         add_dependencies(libfuturo_content_contract impartialkid_fixture)
         add_test(NAME libfuturo_content_contract
             COMMAND libfuturo_content_contract "${IK_FIXTURE}")
+
+        set_tests_properties(libfuturo_source PROPERTIES FIXTURES_SETUP ik_lf_result)
+        set_tests_properties(libfuturo_relocated PROPERTIES FIXTURES_REQUIRED ik_lf_result)
     endif()
 
     add_test(NAME staged_diagnostic
