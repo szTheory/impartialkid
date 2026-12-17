@@ -887,6 +887,27 @@ class EntryTests(Sandbox):
         self.assert_template_entry(home)
         self.assert_only_changed(before, snapshot(home), CORE, SYSTEMS_XML)
 
+    def test_rc1_tree_is_upgraded_and_rolled_back(self):
+        """rc.1 left an older core and an ES-DE file equal to the template."""
+        home = make_home(tempfile.mkdtemp(dir=self.tmp), core=OLD_CORE,
+                         systems=TEMPLATE_ENTRY)
+        before, mtime = snapshot(home), (home / SYSTEMS_XML).stat().st_mtime_ns
+        self.refused_unchanged(home, [sha256(OLD_CORE), "--replace"])
+        code, output = self.run_with(home, "--replace")
+        self.assertEqual(code, 0, output)
+        self.assertEqual((home / CORE).read_bytes(), CORE_BYTES)
+        saved = backups(output)
+        self.assertEqual(set(saved), {"impartialkid_libretro.so"})
+        self.assertEqual((home / SYSTEMS_XML).read_bytes(), TEMPLATE_ENTRY)
+        self.assertEqual((home / SYSTEMS_XML).stat().st_mtime_ns, mtime)
+        code, output = self.run_with(home, "--replace")
+        self.assertEqual(code, 0, output)
+        self.assertIn("already installed", output.lower())
+        self.assertEqual(backups(output), {})
+        # The documented rollback: copy the backup onto the installed core.
+        shutil.copyfile(saved["impartialkid_libretro.so"], home / CORE)
+        self.assertEqual(snapshot(home), before)
+
     def test_different_or_edited_entry_needs_replace_and_is_backed_up(self):
         other = entry(core="%CORE_RETROARCH%/other_libretro.so", label="Other core")
         edited = entry(extra=" --verbose")
