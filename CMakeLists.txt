@@ -31,6 +31,10 @@ ik_enable_warnings(impartialkid_machine)
 add_executable(impartialkid-diagnostic diagnostics/runner.c)
 target_link_libraries(impartialkid-diagnostic PRIVATE impartialkid_machine)
 ik_enable_warnings(impartialkid-diagnostic)
+if(MSVC)
+    # MSVC cannot follow that each use is guarded by the status check.
+    target_compile_options(impartialkid-diagnostic PRIVATE /wd4701)
+endif()
 
 add_library(impartialkid_libretro SHARED src/host/libretro/core.c)
 target_include_directories(impartialkid_libretro PRIVATE
