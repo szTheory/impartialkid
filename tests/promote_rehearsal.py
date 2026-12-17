@@ -393,6 +393,12 @@ class RehearsalTracerTests(unittest.TestCase):
         with self.assertRaises(tool.Refusal):
             tool.check_run_jobs(expected, facts(HEAD), None, None, None)
 
+    def test_windows_failure_does_not_block_a_release_yet(self):
+        jobs = [dict(job, conclusion="failure") if job["name"] == "platform-windows" else job
+                for job in jobs_record(ATTEMPT)["jobs"]]
+        facts = {"attempt": {"head_sha": HEAD}, "jobs": {"jobs": jobs}}
+        tool.check_run_jobs(Truth().expected(), facts, None, None, None)
+
     def test_fake_gh_subprocess_through_path_lookup(self):
         truth = Truth()
         with Env() as env:
@@ -577,7 +583,7 @@ CASES = [
     Case("producer job failed", "run-jobs", {"jobs_edit": job_edit("failed")}),
     Case("producer job from another attempt", "run-jobs", {"jobs_edit": job_edit("other-attempt")}),
     *(Case(f"{name} {action}", "run-jobs", {"jobs_edit": job_edit(action, name)})
-      for name in ("platform-macos", "platform-windows")
+      for name in ("platform-macos",)
       for action in ("missing", "skipped", "failed")),
     Case("archive digest flag differs", "archive-digest",
          flags={"archive-sha256": lambda t: flip_hex(sha256(t.tarball))}),

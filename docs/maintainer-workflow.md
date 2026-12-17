@@ -36,9 +36,11 @@ scheduled run, and by manual dispatch. macOS runs `tools/check.sh`. Windows
 builds and tests the core without the libfuturo integration and without the
 tests of the POSIX-only Steam Deck and maintainer tools.
 
-A release needs both jobs to succeed in the push run that built the candidate.
-A skipped, missing or failed job makes the rehearsal below refuse; a weekly or
-manual run does not stand in for it. GitHub disables scheduled workflows in a
+A release needs `platform-macos` to succeed in the push run that built the
+candidate. A skipped, missing or failed job makes the rehearsal below refuse; a
+weekly or manual run does not stand in for it. Windows does not block a release
+yet. Its job may fail without failing the run, so check its result. It is
+intended to become required later. GitHub disables scheduled workflows in a
 public repository after 60 days without activity.
 
 ## Rehearse promotion of a CI archive

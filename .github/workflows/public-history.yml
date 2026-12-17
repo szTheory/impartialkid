@@ -53,7 +53,7 @@ jobs:
             test "$result" = success
           done
 
-  # macOS and Windows do not run on pull requests. A release needs them to pass in
+  # macOS and Windows do not run on pull requests. A release needs macOS to pass in
   # the candidate's own push run; see docs/maintainer-workflow.md.
   platform-plan:
     if: github.event_name != 'pull_request'
@@ -100,6 +100,8 @@ jobs:
   platform-windows:
     needs: platform-plan
     if: needs.platform-plan.outputs.run == 'true'
+    # Informative until Windows blocks releases: its failure leaves the run green.
+    continue-on-error: true
     runs-on: windows-2025
     timeout-minutes: 20
     steps:

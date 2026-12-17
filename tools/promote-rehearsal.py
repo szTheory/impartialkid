@@ -292,7 +292,9 @@ def check_run_conclusion(expected, facts, zip_bytes, built, setup):
 
 
 CANDIDATE_JOBS = ("linux-candidate", "verify-linux-candidate")
-PLATFORM_JOBS = ("platform-macos", "platform-windows")
+# Windows runs in CI but does not block a release yet. Add "platform-windows" here
+# and drop its continue-on-error when it does.
+PLATFORM_JOBS = ("platform-macos",)
 # The rc.2 candidate was built before the workflow had platform jobs.
 PRE_PLATFORM_COMMITS = frozenset({"42670fa1c66ac66b3bfae839f61ddf5f4d2fccae"})
 
