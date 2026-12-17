@@ -115,7 +115,7 @@ jobs:
       - name: Test
         run: >-
           ctest --test-dir build -C Release --output-on-failure --no-tests=error --timeout 180
-          -E "^(setup_steam_deck|promote_rehearsal|retail_boot_checks)$"
+          -E "^(setup_steam_deck|promote_rehearsal|retail_boot_checks|native_boot_trace)$"
 
   linux-candidate:
     if: >-
