@@ -129,7 +129,8 @@ the rc.1 core as `impartialkid_libretro.so.backup`. Copy that file back to roll
 back.
 
 1. Quit RetroArch and ES-DE.
-2. Download and verify the new version as described above, in a new directory.
+2. Move the earlier download aside, then download and verify the new version as
+   described above.
 3. In the same terminal, run the setup tool with `--replace`. Without that
    option the tool refuses to overwrite the rc.1 core and changes nothing.
 
