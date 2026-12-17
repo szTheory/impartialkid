@@ -214,16 +214,20 @@ Copy the firmware without overwriting existing files:
 The core checks the length and documented identity of each firmware file. If a
 file was already there, compare it with yours.
 
-For ES-DE, the standard custom systems file is
-`~/ES-DE/custom_systems/es_systems.xml`. Packaged and EmuDeck installs can use
-another directory, so check yours. This copies the included template only when
-no file exists:
+For ES-DE, the custom systems file is `custom_systems/es_systems.xml` in the
+ES-DE application directory. The block below uses `ESDE_APPDATA_DIR` when it is
+set and `~/ES-DE` otherwise. Packaged and EmuDeck installs can use another
+directory, so check yours and set `ESDE_DIR` to it first. The block copies the
+included template only when no file exists, and prints the path it used:
 
-    mkdir -p "$HOME/ES-DE/custom_systems"
-    if [ -e "$HOME/ES-DE/custom_systems/es_systems.xml" ]; then
-      printf '%s\n' 'es_systems.xml exists. Merge the channelf entry by hand.'
+    ESDE_DIR="${ESDE_DIR:-${ESDE_APPDATA_DIR:-$HOME/ES-DE}}"
+    ESDE_SYSTEMS="$ESDE_DIR/custom_systems/es_systems.xml"
+    mkdir -p "$ESDE_DIR/custom_systems"
+    if [ -e "$ESDE_SYSTEMS" ]; then
+      printf '%s\n' "$ESDE_SYSTEMS exists. Merge the channelf entry by hand."
     else
-      cp -n -- "$ROOT/docs/es-de-channelf.xml" "$HOME/ES-DE/custom_systems/es_systems.xml"
+      cp -n -- "$ROOT/docs/es-de-channelf.xml" "$ESDE_SYSTEMS" &&
+        printf '%s\n' "Wrote $ESDE_SYSTEMS"
     fi
 
 If the file exists, merge only the template's single `channelf` system into its
