@@ -49,7 +49,8 @@ static int ik_cf_firmware_crc_allowed(unsigned role, uint32_t crc)
     };
 #ifdef IK_CHANNEL_F_TEST_IDENTITIES
     static const uint32_t test_psu1[] = {
-        UINT32_C(0x45d25c4c), UINT32_C(0xc9706456)
+        UINT32_C(0x45d25c4c), UINT32_C(0xc9706456),
+        UINT32_C(0xe5b4ff71)
     };
     static const uint32_t test_psu2[] = {
         UINT32_C(0xea366a6b), UINT32_C(0xb2330740)

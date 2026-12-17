@@ -424,6 +424,7 @@ static int load_channel_api(module_handle module, core_api *api)
     LOAD_SYMBOL(module, "retro_deinit", api->deinit);
     LOAD_SYMBOL(module, "retro_get_system_av_info", api->av_info);
     LOAD_SYMBOL(module, "retro_run", api->run);
+    LOAD_SYMBOL(module, "retro_reset", api->reset);
     LOAD_SYMBOL(module, "retro_load_game", api->load);
     return 1;
 cleanup:
@@ -462,6 +463,56 @@ static int check_channel_av(core_api *api)
         fabs((double)info.geometry.aspect_ratio - (16.0 / 9.0)) < 0.0001 &&
         fabs(info.timing.fps - (3579545.0 * 8.0 / (7.0 * 256.0 * 264.0))) < 0.0001 &&
         fabs(info.timing.sample_rate - 48000.0) < 0.001;
+}
+
+static int assert_held_frame(core_api *api, const uint32_t *held, size_t pixels);
+
+/* Original profile: draw with the tone on, then stop on a reserved encoding
+ * once START is pressed. */
+static int check_original_guest_stop(core_api *api, const char *directory)
+{
+    static const uint8_t program[] = {
+        0x20u, 0x3fu, 0xb1u, 0x20u, 0xf5u, 0xb4u, 0x20u, 0xf5u, 0xb5u,
+        0x20u, 0x20u, 0xb0u, 0x20u, 0x00u, 0xb0u,
+        0xa0u, 0x23u, 0xffu, 0x84u, 0xfcu, 0x2du};
+    static uint32_t held[NO_CONTENT_WIDTH * NO_CONTENT_HEIGHT];
+    const size_t pixels = (size_t)NO_CONTENT_WIDTH * NO_CONTENT_HEIGHT;
+    uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
+    unsigned logs;
+
+    make_no_content_pair(psu1, psu2);
+    memset(psu1, 0x2b, sizeof(psu1));
+    memcpy(psu1, program, sizeof(program));
+    if (!write_file(directory, "sl31253.rom", psu1, sizeof(psu1)) ||
+        !write_file(directory, "sl31254.rom", psu2, sizeof(psu2)) ||
+        !api->load(NULL)) {
+        return fail("original-profile stopping firmware was not loaded");
+    }
+    logs = frontend.log_count;
+    clear_capture(false);
+    api->run();
+    if (frontend.videos != 1u || frontend.log_count != logs ||
+        frontend.pixels[6u * NO_CONTENT_WIDTH + 6u] != UINT32_C(0x00ffffff) ||
+        frontend.stereo[200u] == 0) {
+        return fail("original-profile stopping firmware did not present a frame");
+    }
+    memcpy(held, frontend.pixels, pixels * sizeof(*held));
+    frontend.joypad_pressed[0] = 1u << RETRO_DEVICE_ID_JOYPAD_START;
+    api->run();
+    if (!assert_held_frame(api, held, pixels) || !assert_held_frame(api, held, pixels) ||
+        frontend.log_count != logs + 1u ||
+        strstr(frontend.last_log, "guest stopped: illegal_opcode") == NULL) {
+        return fail("original-profile guest stop was not held and logged once");
+    }
+    api->reset();
+    clear_capture(false);
+    api->run();
+    if (frontend.videos != 1u || frontend.stereo[200u] == 0 ||
+        frontend.log_count != logs + 1u) {
+        return fail("reset did not clear the original-profile guest stop");
+    }
+    return 1;
 }
 
 static int run_channel_f_no_content(const char *production_path,
@@ -751,6 +802,7 @@ static int run_channel_f_no_content(const char *production_path,
     }
     free(oversized);
     oversized = NULL;
+    if (!check_original_guest_stop(&api, directory)) goto cleanup;
     api.deinit();
     initialized = 0;
     close_module(module);
@@ -1005,6 +1057,76 @@ static int assert_frame(uint32_t dynamic_pixel, bool scalar_audio)
     return 1;
 }
 
+/* One retro_run of a stopped guest: the picture is held and audio is silent. */
+static int assert_held_frame(core_api *api, const uint32_t *held, size_t pixels)
+{
+    size_t i;
+    clear_capture(false);
+    api->run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+        frontend.audio_frames < 700u ||
+        memcmp(frontend.pixels, held, pixels * sizeof(*held)) != 0) {
+        return fail("stopped guest did not present the held picture and audio");
+    }
+    for (i = 0u; i < frontend.audio_frames * 2u; ++i) {
+        if (frontend.stereo[i] != 0) return fail("stopped guest audio was not silent");
+    }
+    return 1;
+}
+
+static int check_diagnostic_guest_stop(core_api *api, const uint8_t *image)
+{
+    /* White pixel at (0,63) with the tone on, then 16-Phi port reads to the
+     * end of the image: one complete frame, then an unmapped fetch. */
+    static const uint8_t setup[] = {0x20u, 0x00u, 0xb1u, 0x20u, 0xc0u, 0xb5u,
+                                    0x20u, 0x20u, 0xb0u};
+    static uint8_t stopping[FIXTURE_SIZE];
+    static uint32_t held[FRAME_PIXELS];
+    static const uint32_t black[FRAME_PIXELS];
+    struct retro_game_info game = {NULL, stopping, sizeof(stopping), NULL};
+    unsigned logs;
+    unsigned run;
+
+    memcpy(stopping, image, sizeof(stopping));
+    memset(stopping + 4u, 0xa4, sizeof(stopping) - 4u);
+    memcpy(stopping + 4u, setup, sizeof(setup));
+    if (!api->load(&game)) return fail("stopping image was not loaded");
+    logs = frontend.log_count;
+    clear_capture(false);
+    api->run();
+    if (frontend.videos != 1u || frontend.log_count != logs ||
+        frontend.pixels[63u * FRAME_WIDTH] != UINT32_C(0x00ffffff) ||
+        frontend.stereo[200u] == 0) {
+        return fail("stopping image did not present its first frame");
+    }
+    memcpy(held, frontend.pixels, sizeof(held));
+    for (run = 0u; run < 3u; ++run) {
+        if (!assert_held_frame(api, held, FRAME_PIXELS)) return 0;
+    }
+    if (frontend.log_count != logs + 1u ||
+        strstr(frontend.last_log, "guest stopped: unmapped_fetch") == NULL) {
+        return fail("guest stop was not logged exactly once");
+    }
+    api->reset();
+    clear_capture(false);
+    api->run();
+    if (frontend.videos != 1u || frontend.stereo[200u] == 0 ||
+        frontend.log_count != logs + 1u ||
+        !assert_held_frame(api, held, FRAME_PIXELS) ||
+        frontend.log_count != logs + 2u) {
+        return fail("reset did not clear the guest stop");
+    }
+    /* A stop before the first frame must not show the previous picture. */
+    stopping[4] = 0x2du;
+    if (!api->load(&game) || !assert_held_frame(api, black, FRAME_PIXELS) ||
+        !assert_held_frame(api, black, FRAME_PIXELS) ||
+        frontend.log_count != logs + 3u ||
+        strstr(frontend.last_log, "guest stopped: illegal_opcode") == NULL) {
+        return fail("stop before the first frame was not presented as black");
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     uint8_t image[FIXTURE_SIZE], malformed[FIXTURE_SIZE];
@@ -1087,6 +1209,7 @@ int main(int argc, char **argv)
     api.set_audio_batch(host_audio_batch);
     api.set_input_poll(host_input_poll);
     api.set_input_state(host_input_state);
+    frontend.log_available = 1;
     api.init();
     initialized = true;
     memset(&system_info, 0, sizeof(system_info));
@@ -1175,6 +1298,13 @@ int main(int argc, char **argv)
     api.run();
     if (!assert_frame(UINT32_C(0x00ffffff), false)) {
         (void)fail("format refusal damaged the active session");
+        goto cleanup;
+    }
+
+    if (!check_diagnostic_guest_stop(&api, image)) goto cleanup;
+    game.data = image;
+    if (!api.load(&game)) {
+        (void)fail("content load after a guest stop failed");
         goto cleanup;
     }
 

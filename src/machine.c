@@ -55,6 +55,8 @@ struct ik_machine {
     int16_t pending_audio[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
     size_t pending_audio_count;
     int has_completed_frame;
+    /* IK_STOP_NONE until an instruction faults. */
+    ik_stop_reason fault;
 };
 
 typedef struct ik_execution {
@@ -1066,7 +1068,9 @@ ik_status ik_machine_run(ik_machine *machine, uint64_t guest_cycle_budget,
     }
     execution.machine = machine;
     execution.result = &result;
-    while (consumed < guest_cycle_budget && !frame_done) {
+    result.stop_reason = machine->fault;
+    while (result.stop_reason == IK_STOP_NONE &&
+           consumed < guest_cycle_budget && !frame_done) {
         uint8_t opcode;
         uint8_t peek;
         uint32_t cycles;
@@ -1107,6 +1111,8 @@ ik_status ik_machine_run(ik_machine *machine, uint64_t guest_cycle_budget,
         result.frame_completed = 1;
     } else if (result.stop_reason == IK_STOP_NONE) {
         result.stop_reason = IK_STOP_BUDGET;
+    } else if (result.stop_reason != IK_STOP_BUDGET) {
+        machine->fault = result.stop_reason;
     }
     result.guest_cycles = consumed;
     result.pc0 = machine->pc0;
