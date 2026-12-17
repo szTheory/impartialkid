@@ -1,84 +1,96 @@
-# Linux and Steam Deck candidate setup
+# Linux and Steam Deck setup
 
-This guide uses the single archive produced and smoke-tested by the
-Public history workflow. The archive contains the production libretro core,
-license notices, public setup documentation, a local ES-DE template, the
-setup tool and a provenance manifest. It contains no firmware, games, generated test module or
-test fixtures.
+Impartialkid is a Fairchild Channel F emulator core for RetroArch and other
+libretro frontends. This guide covers Linux x86-64. The included setup tool
+handles one arrangement, RetroArch Flatpak with ES-DE, and needs `python3`.
+If you do not use RetroArch Flatpak, follow the manual steps further down.
 
-The CI candidate is built on Ubuntu 22.04 x86_64. Its ELF architecture,
-runtime dependencies, versioned glibc symbols and libretro behavior are checked
-there. CI does not claim compatibility with a particular SteamOS or RetroArch
-installation; confirm that with the installed Deck qualification tied to the
-archive and core digests below.
+Bring your own NTSC firmware and cartridge images. The project includes
+neither. The core admits four ROM-only cartridges:
 
-## Verify and inspect the candidate
+- Videocart 1
+- Videocart 2 (Desert Fox / Shooting Gallery)
+- Video Whizball
+- Pro Football
 
-From the successful candidate workflow run, download the archive whose name
-includes the source commit, run ID and attempt. The workflow summary reports
-the archive SHA-256, the GitHub artifact container SHA-256, and the core
-SHA-256 separately. Verify the downloaded archive against the archive digest
-before extracting it. The artifact container digest is not the digest of the
-inner tar archive.
+Each release provides an archive and a `SHA256SUMS` file. The archive holds the
+libretro core, license notices, this documentation, an ES-DE template, the
+setup tool and a provenance manifest.
 
-    ARCHIVE="$HOME/Downloads/impartialkid-linux-x86_64-<commit>-run<run>-attempt<attempt>.tar.gz"
-    EXPECTED_ARCHIVE_SHA256="<archive-sha256-from-the-verifier-summary>"
-    printf '%s  %s\n' "$EXPECTED_ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check
-    EXTRACT_DIR="$HOME/Downloads/impartialkid-candidate"
+The core is built on Ubuntu 22.04 x86_64, where CI checks its ELF
+architecture, runtime dependencies, versioned glibc symbols and libretro
+behavior.
+
+## Download and verify
+
+Open the [releases page](https://github.com/szTheory/impartialkid/releases) and
+choose your version. Download the `.tar.gz` archive and `SHA256SUMS` into a new,
+empty directory named `impartialkid` inside your `Downloads` directory. If that
+directory already holds an earlier download, move it aside first. Keep the
+archive under its original file name.
+
+Run the commands in this section in one terminal, and keep that terminal open
+for the install or upgrade that follows. First check the download:
+
+    cd "$HOME/Downloads/impartialkid"
+    sha256sum --check SHA256SUMS
+
+Stop here if this does not report `OK`. Download both files again, and do not
+extract an archive that fails the check.
+
+Then extract the archive:
+
+    EXPECTED_ARCHIVE_SHA256=$(awk '{print $1}' SHA256SUMS)
+    ARCHIVE="$PWD/$(awk '{print $2}' SHA256SUMS)"
+    EXTRACT_DIR="$PWD/candidate"
     mkdir -p "$EXTRACT_DIR"
     tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR"
-
-The verifier checks archive member names and types before extracting its own
-copy. After extraction, inspect the manifest and compare the production core
-with the core digest in the workflow summary:
-
     ROOT="$EXTRACT_DIR/impartialkid-linux-x86_64"
     CORE="$ROOT/lib/impartialkid_libretro.so"
     sha256sum "$CORE"
     cat "$ROOT/manifest.json"
 
-The manifest records the source commit, workflow and run attempt, Ubuntu
-runner distribution and architecture, compiler, CMake, glibc, and core digest.
-Keep the archive with the test notes if you need to reproduce the exact host
-run later.
+Compare the core digest with the one in the release notes and in the manifest.
+The manifest also records the source commit, workflow run, build host, compiler,
+CMake and glibc.
 
 ## Install with the setup tool
 
 Start RetroArch (Flatpak) and ES-DE once so both create their folders, then
 quit both before running setup.
 
-Firmware is your own step. Place `sl31253.rom` and `sl31254.rom` in the
-RetroArch system directory, keeping the files outside the project checkout:
+Firmware is your own step. Set `OWNED_PSU1` and `OWNED_PSU2` to your two
+firmware files, then copy them into the RetroArch system directory:
 
     SYSTEM_DIR="$HOME/.var/app/org.libretro.RetroArch/config/retroarch/system"
     mkdir -p "$SYSTEM_DIR"
-    if [ -z "$OWNED_PSU1" ] || [ -z "$OWNED_PSU2" ]; then
-      printf '%s\n' 'Set OWNED_PSU1 and OWNED_PSU2 to your own firmware files.' >&2
-      exit 2
-    fi
-    cp -n -- "$OWNED_PSU1" "$SYSTEM_DIR/sl31253.rom"
-    cp -n -- "$OWNED_PSU2" "$SYSTEM_DIR/sl31254.rom"
+    cp -n -- "${OWNED_PSU1:?Set OWNED_PSU1 to your PSU 1 firmware file}" "$SYSTEM_DIR/sl31253.rom"
+    cp -n -- "${OWNED_PSU2:?Set OWNED_PSU2 to your PSU 2 firmware file}" "$SYSTEM_DIR/sl31254.rom"
 
 Setup only reads the firmware and checks the 1 KiB length and documented
 identity of each file. It never writes them. Fix whatever it reports and run it
 again. If a destination already exists, compare it with the intended file
 before replacing it.
 
-Run the tool from the extracted archive, passing the downloaded `.tar.gz` and
-the archive SHA-256 from the verifier summary:
+Run the tool from the extracted archive. It takes the downloaded archive and the
+digest you read from `SHA256SUMS`:
 
     python3 "$ROOT/tools/setup-steam-deck.py" "$ARCHIVE" --sha256 "$EXPECTED_ARCHIVE_SHA256"
 
-From a source checkout the same script is `tools/setup-steam-deck.py`. Keep the
-archive under its original file name. If the browser delivered a zip, pass the
-inner `.tar.gz`. The tool verifies the archive and manifest, then prints the
-installed core digest, the files it wrote and the launch command.
+The tool verifies the archive and manifest, then prints the installed core
+digest, the files it wrote and the launch command. From a source checkout the
+same script is `tools/setup-steam-deck.py`.
 
 Setup writes two files: the core in the Flatpak RetroArch cores directory and
 `custom_systems/es_systems.xml` in the ES-DE application directory. It never
 changes `retroarch.cfg`, gamelists, firmware, saves or states. The custom
 entry hides the bundled Channel F emulator choices, so ES-DE offers only this
 core for Channel F.
+
+Known limit: ES-DE can keep a saved emulator choice for a game or a system that
+no longer exists, and can go on showing its old name. To see what actually ran,
+check the launch command in ES-DE's `es_log.txt`. Change the saved choice in
+ES-DE.
 
 Setup stops without changing anything when a different core already occupies
 the filename or a different Channel F entry already exists. `--replace` backs
@@ -101,33 +113,147 @@ since Gaming Mode may see a different PATH. Cartridge names with spaces work.
 Names containing a double quote, dollar sign or backtick are not supported by
 the command.
 
-Live Steam Deck behavior of the setup tool has not been checked yet. Only
-generated test trees and archives have exercised it.
+## Upgrade from v1.2.0-rc.1 and roll back
 
-In RetroArch, load the verified Impartialkid core and choose Start Core to
-exercise the firmware-only route. To test a supported cartridge, use Load
-Content and select an owned, supported raw ROM-only image with a .bin, .rom or
-.chf extension. Do not use an archive or a dummy cartridge to test firmware
-startup. A failed firmware or cartridge load should show a fixed refusal and
-leave the active session available for retry.
+### Upgrade
 
-The command has one raw cartridge argument enclosed in quotes. ES-DE supplies
-the selected path through %ROMRAW%, so a filename such as Supported Cart.bin
-stays one argument. The template does not claim that firmware-only launch is
-available from the ES-DE entry; record the observed behavior for the installed
-frontend version.
+1. Quit RetroArch and ES-DE.
+2. Download and verify the new version as described above, in a new directory.
+3. In the same terminal, run the setup tool with `--replace`. Without that
+   option the tool refuses to overwrite the rc.1 core and changes nothing.
 
-The local template check can be run from the project checkout:
+       python3 "$ROOT/tools/setup-steam-deck.py" "$ARCHIVE" --sha256 "$EXPECTED_ARCHIVE_SHA256" --replace
+
+4. Write down the paths on the `Installed core:` line and on the
+   `Backup of the original impartialkid_libretro.so:` line. You need both to
+   roll back, and a second run prints only that the core is already installed.
+   If a `Backup of the original es_systems.xml:` line appears, write that path
+   down too.
+
+If another copy of the core sits in a directory that ES-DE searches before the
+Flatpak one, setup refuses even with `--replace`. Move that copy yourself. This
+version's tool cannot install the rc.1 archive, and `--recover` handles only
+interrupted runs, so use the steps below to go back.
+
+### Roll back
+
+Quit RetroArch and ES-DE. Set `BACKUP` to the recorded backup path and
+`INSTALLED_CORE` to the recorded installed core path, then copy the old core
+back:
+
+    cp -- "${BACKUP:?Set BACKUP to the recorded core backup path}" "${INSTALLED_CORE:?Set INSTALLED_CORE to the recorded installed core path}"
+    sha256sum "$BACKUP" "$INSTALLED_CORE"
+
+The two digests must match. If setup also printed a backup of `es_systems.xml`,
+copy that file back over `custom_systems/es_systems.xml` in the same way.
+
+## Install by hand without RetroArch Flatpak
+
+Use these steps instead of the setup tool for a standalone, EmuDeck or other
+RetroArch installation. Each variant keeps its cores and system files in its own
+directories, so confirm them in your installation first. Quit RetroArch and
+ES-DE before copying anything.
+
+In the terminal you used to download and verify, set these variables:
+
+- `RETROARCH_CORE_DIR`: your RetroArch cores directory
+- `RETROARCH_SYSTEM_DIR`: your RetroArch system directory
+- `OWNED_PSU1` and `OWNED_PSU2`: your own firmware files
+
+`ROOT` and `CORE` are already set by the download steps. Check the variables and
+create both directories:
+
+    : "${ROOT:?Set ROOT to the extracted impartialkid-linux-x86_64 directory}"
+    : "${CORE:?Set CORE to the extracted core file}"
+    : "${RETROARCH_CORE_DIR:?Set RETROARCH_CORE_DIR to your RetroArch cores directory}"
+    : "${RETROARCH_SYSTEM_DIR:?Set RETROARCH_SYSTEM_DIR to your RetroArch system directory}"
+    : "${OWNED_PSU1:?Set OWNED_PSU1 to your PSU 1 firmware file}"
+    : "${OWNED_PSU2:?Set OWNED_PSU2 to your PSU 2 firmware file}"
+    mkdir -p "$RETROARCH_CORE_DIR" "$RETROARCH_SYSTEM_DIR"
+
+Install the core. If a different core already has the filename, this first
+copies it to `impartialkid_libretro.so.backup`, and refuses if that backup name
+is taken:
+
+    TARGET="$RETROARCH_CORE_DIR/impartialkid_libretro.so"
+    if [ ! -e "$TARGET" ]; then
+      cp -n -- "$CORE" "$TARGET"
+    elif ! cmp -s -- "$CORE" "$TARGET"; then
+      if [ -e "$TARGET.backup" ]; then
+        printf '%s\n' "Nothing copied: $TARGET.backup already exists." >&2
+        false
+      else
+        cp -p -- "$TARGET" "$TARGET.backup" && cp -- "$CORE" "$TARGET" ||
+          { printf '%s\n' 'The core was not replaced cleanly.' >&2; false; }
+      fi
+    fi
+    sha256sum "$TARGET"
+
+The digest must match the core digest you checked after extracting. To go back
+to the previous core, copy the `.backup` file over the installed one.
+
+Copy the firmware without overwriting existing files:
+
+    [ -e "$RETROARCH_SYSTEM_DIR/sl31253.rom" ] || cp -n -- "$OWNED_PSU1" "$RETROARCH_SYSTEM_DIR/sl31253.rom"
+    [ -e "$RETROARCH_SYSTEM_DIR/sl31254.rom" ] || cp -n -- "$OWNED_PSU2" "$RETROARCH_SYSTEM_DIR/sl31254.rom"
+
+The core checks the length and documented identity of each firmware file. If a
+file was already there, compare it with yours.
+
+For ES-DE, the standard custom systems file is
+`~/ES-DE/custom_systems/es_systems.xml`. Packaged and EmuDeck installs can use
+another directory, so check yours. This copies the included template only when
+no file exists:
+
+    mkdir -p "$HOME/ES-DE/custom_systems"
+    if [ -e "$HOME/ES-DE/custom_systems/es_systems.xml" ]; then
+      printf '%s\n' 'es_systems.xml exists. Merge the channelf entry by hand.'
+    else
+      cp -n -- "$ROOT/docs/es-de-channelf.xml" "$HOME/ES-DE/custom_systems/es_systems.xml"
+    fi
+
+If the file exists, merge only the template's single `channelf` system into its
+`systemList`. Update an existing `channelf` entry instead of adding a second
+one, keep every other entry, and do not add `loadExclusive`. Then check that
+ES-DE resolves `%EMULATOR_RETROARCH%` and `%CORE_RETROARCH%` to the RetroArch
+and core directory you meant to use.
+
+## Use the core
+
+In RetroArch, load the Impartialkid core and choose Start Core to run the
+firmware alone. To play a supported cartridge, use Load Content and select your
+own raw ROM-only image with a .bin, .rom or .chf extension. Do not use an
+archive or a dummy cartridge to test firmware startup. A failed firmware or
+cartridge load shows a fixed refusal and leaves the active session available
+for retry.
+
+The ES-DE command has one raw cartridge argument enclosed in quotes. ES-DE
+supplies the selected path through %ROMRAW%, so a filename such as Supported
+Cart.bin stays one argument. The template does not claim that firmware-only
+launch is available from the ES-DE entry.
+
+## Deck status
+
+Results on a Steam Deck differ by build. CI does not test SteamOS or a
+RetroArch installation. The release notes for your version state what was
+checked on a Deck.
+
+## Maintainer checks from a source checkout
+
+These checks need a source checkout. Their tools are not in the release
+archive.
+
+The ES-DE template check:
 
     ./tools/check-linux-candidate.sh --check-es-de-template docs/es-de-channelf.xml
 
-## Run the owner-local Video Whizball check
+### Run the owner-local Video Whizball check
 
-Run `tools/check-whizball.sh` from the source checkout with the owner-local
-NTSC firmware pair and Video Whizball cart in `.local/deck-retail-comparison/`
-and the retained Court Fix core in `.local/retail-boot/candidates/`. Use
-`--core FILE --sha256 DIGEST` to exercise a later pinned candidate and
-`--media DIR` for a different local media directory with the same layout.
+Run `tools/check-whizball.sh` with the owner-local NTSC firmware pair and Video
+Whizball cart in `.local/deck-retail-comparison/`. Keep the core under test in
+`.local/retail-boot/candidates/` and always pass `--core FILE --sha256 DIGEST`,
+because the script's default names an older core. Use `--media DIR` for a
+different local media directory with the same layout.
 
 The check exercises the reference and candidate through RetroArch on a
 virtual display. It looks for the red court, presses RetroPad B to check
@@ -145,7 +271,7 @@ Debian's pinned RetroArch package and a pinned FreeChaF build in an offline
 test container. Docker downloads the build dependencies before any owner
 media is mounted.
 
-## Qualification notes
+### Qualification notes
 
 Tie every host result to the same source commit, run attempt, artifact ID,
 archive SHA-256 and core SHA-256 from the successful verifier job. Test the
@@ -162,10 +288,10 @@ the checkout. Public evidence should contain only the candidate identity,
 frontend version/install type, invocation type, controls and summarized
 observations.
 
-For boot diagnosis, `tools/trace-channel-f-boot.py --help` in the source
-checkout describes the bounded no-input probe. Use `--baseline-core` with
-an earlier Impartialkid core to compare both builds against the same firmware
-and cartridge. The JSON shows the first frame with different raw pixels and
-the first frame if one build stopped before the other. Inspect the first
-recognizable screen during live qualification. A row with multiple colors is
-useful for comparing startup output.
+For boot diagnosis, `tools/trace-channel-f-boot.py --help` describes the
+bounded no-input probe. Use `--baseline-core` with an earlier Impartialkid core
+to compare both builds against the same firmware and cartridge. The JSON shows
+the first frame with different raw pixels and the first frame if one build
+stopped before the other. Inspect the first recognizable screen during live
+qualification. A row with multiple colors is useful for comparing startup
+output.
