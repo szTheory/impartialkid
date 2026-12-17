@@ -237,9 +237,10 @@ and core directory you meant to use.
 In RetroArch, load the Impartialkid core and choose Start Core to run the
 firmware alone. To play a supported cartridge, use Load Content and select your
 own raw ROM-only image with a .bin, .rom or .chf extension. Do not use an
-archive or a dummy cartridge to test firmware startup. A failed firmware or
-cartridge load shows a fixed refusal and leaves the active session available
-for retry.
+archive or a dummy cartridge to test firmware startup. The core refuses a
+failed firmware or cartridge load and sends the frontend a fixed message: to its
+log if the frontend provides one, otherwise as an on-screen message. Correct the
+file and load again.
 
 The ES-DE command has one raw cartridge argument enclosed in quotes. ES-DE
 supplies the selected path through %ROMRAW%, so a filename such as Supported
