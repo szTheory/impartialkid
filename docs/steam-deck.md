@@ -133,7 +133,10 @@ back.
 
 4. Write down the paths on the `Installed core:` line and on the
    `Backup of the original impartialkid_libretro.so:` line. You need both to
-   roll back, and a second run prints only that the core is already installed.
+   roll back. A second run prints `Already installed.`, the core SHA-256 and
+   the launch command, but not these paths. Setup also keeps the backups at
+   `~/.local/state/impartialkid-setup/backups/<run>/core` and
+   `~/.local/state/impartialkid-setup/backups/<run>/systems`.
    If a `Backup of the original es_systems.xml:` line appears, write that path
    down too.
 
