@@ -28,7 +28,7 @@ replacement leaves the active machine and its A/V profile selected.
 ## Raw cartridge policy
 
 Raw `.bin`, `.rom` and `.chf` data is read from the in-memory libretro span.
-The `IKD1` marker continues to select the Phase 1 diagnostic route. Cartridge
+The `IKD1` marker selects the built-in diagnostic route. Cartridge
 board type is not inferred from file length: there is no universal in-band
 board marker in the available metadata. Production accepts only exact
 published `(length, CRC-32)` identities for standard ROM-only boards.
@@ -123,8 +123,9 @@ square-wave periods of 1,820, 3,640 and 14,560 Phi periods. At the NTSC Phi
 rate these are about 983.4, 491.7 and 122.9 Hz. Selector `00` is silent. A
 transition from silence to an active selector starts a 50 ms linear envelope.
 Row writes and changes between active selectors leave the envelope running.
-The shape, amplitude and decay model the board circuit. Speaker acoustics
-still need hardware measurement. The native API returns signed 16-bit mono at
+The envelope's shape, amplitude and decay match the modeled board circuit.
+Their accuracy against original hardware is unverified, and speaker acoustics
+have not been measured. The native API returns signed 16-bit mono at
 48 kHz; libretro duplicates the samples into stereo at the ABI edge. The exact
 rational frame average is 792.9857 samples, with 792 and 793 samples in the
 first two frames and 475,791 samples across 600 frames.
@@ -146,9 +147,10 @@ typed state with four panel bits and eight bits per hand. Guest reads from
 port 4 return the column latch while the left hand is gated. Port 5 reads
 return the row and tone latch.
 
-No Deck, RetroArch owner session, physical console, or owner cartridge was
-observed during this plan. Use the following bounded smoke procedure on the
-installed frontend before claiming owner playability:
+The v1.2.0-rc.1 release notes record a Steam Deck check of the rc.1 core with
+Video Whizball, Videocart 1 and Pro Football. That core predates the current
+sound envelope. Before claiming owner playability of a given build, run the
+following bounded smoke procedure on the installed frontend:
 
 1. With rewind, run-ahead and fast-forward off, load Start Core and each
    supported ROM-only game you intend to qualify. Require recognizable content
@@ -162,9 +164,9 @@ installed frontend before claiming owner playability:
    each trigger must be audible without crackle or dropout. Record frontend
    resampling settings if its UI exposes them.
 
-These checks are pending an installed-frontend observation; the generated
-native and dynamic-ABI tests do not establish Deck performance or physical
-hardware accuracy.
+The generated native and dynamic-ABI tests do not establish Deck performance or
+physical hardware accuracy. The release notes for your version state what was
+checked on a Deck.
 
 ## Sources
 
