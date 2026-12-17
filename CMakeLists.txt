@@ -16,7 +16,8 @@ function(ik_enable_warnings target)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
     elseif(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /WX)
+        # C4310 flags the intended (uint8_t)~MASK casts.
+        target_compile_options(${target} PRIVATE /W4 /WX /wd4310)
         # Standard C file IO is intended; MSVC otherwise fails it as deprecated.
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
