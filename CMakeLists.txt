@@ -16,8 +16,9 @@ function(ik_enable_warnings target)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
     elseif(MSVC)
-        # C4310 flags the intended (uint8_t)~MASK casts.
-        target_compile_options(${target} PRIVATE /W4 /WX /wd4310)
+        # C4310 flags the intended (uint8_t)~MASK casts. C4701 cannot follow status
+        # guards; GCC and Clang still check this code with warnings as errors.
+        target_compile_options(${target} PRIVATE /W4 /WX /wd4310 /wd4701)
         # Standard C file IO is intended; MSVC otherwise fails it as deprecated.
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
@@ -31,10 +32,6 @@ ik_enable_warnings(impartialkid_machine)
 add_executable(impartialkid-diagnostic diagnostics/runner.c)
 target_link_libraries(impartialkid-diagnostic PRIVATE impartialkid_machine)
 ik_enable_warnings(impartialkid-diagnostic)
-if(MSVC)
-    # MSVC cannot follow that each use is guarded by the status check.
-    target_compile_options(impartialkid-diagnostic PRIVATE /wd4701)
-endif()
 
 add_library(impartialkid_libretro SHARED src/host/libretro/core.c)
 target_include_directories(impartialkid_libretro PRIVATE
