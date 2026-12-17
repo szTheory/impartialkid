@@ -49,6 +49,78 @@ source_identity()
     )
 }
 
+# Assembled from pieces so this script never matches its own pattern.
+path_root='/'
+users_prefix="${path_root}Users"
+home_prefix="${path_root}home"
+private_path_pattern="(${users_prefix}/|${home_prefix}/)[^/[:space:]]+"
+publishable_paths='.githooks .github .gitignore AGENTS.md CLAUDE.md CMakeLists.txt LICENSE README.md cmake diagnostics docs include src tests third_party tools'
+
+# Succeeds only when every listed path was read and nothing matched.
+scan_private_paths()
+{
+    scan_root=$1
+    shift
+    status=0
+    (cd "$scan_root" && grep -R -I -n -E "$private_path_pattern" "$@") || status=$?
+    [ "$status" -eq 1 ]
+}
+
+# Prove the scan rejects what it should before trusting it on the source.
+scan_test_dir="$check_dir/scan-self-test"
+mkdir -p "$scan_test_dir/clean" "$scan_test_dir/plant-users" "$scan_test_dir/plant-home"
+printf '%s\n' 'no private path here' >"$scan_test_dir/clean/file"
+printf '%s\n' "${users_prefix}/planted/file" >"$scan_test_dir/plant-users/file"
+printf '%s\n' "${home_prefix}/planted/file" >"$scan_test_dir/plant-home/file"
+if ! scan_private_paths "$scan_test_dir/clean" . >/dev/null 2>&1 ||
+    scan_private_paths "$scan_test_dir/plant-users" . >/dev/null 2>&1 ||
+    scan_private_paths "$scan_test_dir/plant-home" . >/dev/null 2>&1 ||
+    scan_private_paths "$scan_test_dir/clean" missing >/dev/null 2>&1; then
+    printf '%s\n' 'Private-path scan self-test failed.' >&2
+    exit 1
+fi
+
+in_checkout=false
+if git -C "$root" rev-parse --show-toplevel >/dev/null 2>&1; then
+    in_checkout=true
+    tracked_paths=$(git -C "$root" ls-files)
+    while IFS= read -r tracked_path; do
+        # An export nested inside another checkout tracks nothing here.
+        [ -n "$tracked_path" ] || continue
+        entry=${tracked_path%%/*}
+        case " $publishable_paths " in
+            *" $entry "*) ;;
+            *)
+                printf 'Tracked top-level entry is not in the private-path scan list: %s\n' "$entry" >&2
+                exit 1
+                ;;
+        esac
+    done <<EOF
+$tracked_paths
+EOF
+fi
+
+# The list is split into one argument per path on purpose.
+# shellcheck disable=SC2086
+if ! scan_private_paths "$root" $publishable_paths; then
+    printf '%s\n' 'Public source contains a private absolute path.' >&2
+    exit 1
+fi
+printf '%s\n' 'Private-path scan: passed'
+
+if [ "$in_checkout" = true ]; then
+    (cd "$root" && sh tools/check-public-tree.sh --index)
+    printf '%s\n' 'Public-tree index check: passed'
+else
+    for reserved in .planning .local .gsd; do
+        if [ -e "$root/$reserved" ]; then
+            printf 'Public export contains reserved private path: %s\n' "$reserved" >&2
+            exit 1
+        fi
+    done
+    printf '%s\n' 'Public-only export path and source-hygiene checks: passed'
+fi
+
 elapsed_started=$(date +%s)
 source_digest=$(source_identity)
 source_id="public-tree-sha256:$source_digest"
@@ -130,26 +202,4 @@ else
     exit 1
 fi
 
-if git -C "$root" rev-parse --show-toplevel >/dev/null 2>&1; then
-    (cd "$root" && sh tools/check-public-tree.sh --index)
-    printf '%s\n' 'Public-tree index check: passed'
-else
-    for reserved in .planning .local .gsd; do
-        if [ -e "$root/$reserved" ]; then
-            printf 'Public export contains reserved private path: %s\n' "$reserved" >&2
-            exit 1
-        fi
-    done
-    path_root='/'
-    users_prefix="${path_root}Users"
-    home_prefix="${path_root}home"
-    private_path_pattern="(${users_prefix}/|${home_prefix}/)[^/[:space:]]+"
-    if grep -R -n -E "$private_path_pattern" \
-        "$root/README.md" "$root/docs" "$root/src" "$root/tests" \
-        "$root/tools" "$root/.github"; then
-        printf '%s\n' 'Public source contains a private absolute path.' >&2
-        exit 1
-    fi
-    printf '%s\n' 'Public-only export path and source-hygiene checks: passed'
-fi
 printf 'Total check runtime: %s s\n' "$(elapsed "$elapsed_started")"
