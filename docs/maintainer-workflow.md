@@ -24,6 +24,23 @@ with synthetic or rights-cleared inputs. An owner-local gameplay run is a
 separate manual check and can yield a minimized public regression without
 publishing the original content or log.
 
+## CI platforms
+
+Pull requests run Linux checks only. Branch protection on `main` should require
+the single `gate` check; the other jobs either feed it or do not run on pull
+requests.
+
+The `platform-macos` and `platform-windows` jobs run on pushes to the listed
+branches and tags, weekly when `main` has moved since the last successful
+scheduled run, and by manual dispatch. macOS runs `tools/check.sh`. Windows
+builds and tests the core without the libfuturo integration and without the
+tests of the POSIX-only Steam Deck and maintainer tools.
+
+A release needs both jobs to succeed in the push run that built the candidate.
+A skipped, missing or failed job makes the rehearsal below refuse; a weekly or
+manual run does not stand in for it. GitHub disables scheduled workflows in a
+public repository after 60 days without activity.
+
 ## Rehearse promotion of a CI archive
 
 `tools/promote-rehearsal.py` rehearses promotion of a Linux x86-64 candidate
@@ -56,6 +73,8 @@ Before anything is staged the script refuses on any of these:
 - the tag target differs from the run's head commit, or a named tag points
   elsewhere
 - the workflow or run is not the expected one
+- a candidate or platform job did not succeed (the one commit built before the
+  platform jobs existed is exempt from the platform jobs)
 - the run attempt or its conclusion is not the expected successful push run
 - the artifact identity, expiry or fork origin is wrong
 - the archive members break the rules shared with the setup tool
