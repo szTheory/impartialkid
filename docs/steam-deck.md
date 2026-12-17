@@ -3,7 +3,8 @@
 Impartialkid is a Fairchild Channel F emulator core for RetroArch and other
 libretro frontends. This guide covers Linux x86-64. The included setup tool
 handles one arrangement, RetroArch Flatpak with ES-DE, and needs `python3`.
-If you do not use RetroArch Flatpak, follow the manual steps further down.
+If you do not use RetroArch Flatpak together with ES-DE, follow the manual
+steps further down.
 
 Bring your own NTSC firmware and cartridge images. The project includes
 neither. The core admits four ROM-only cartridges:
@@ -150,9 +151,13 @@ copy that file back over `custom_systems/es_systems.xml` in the same way.
 ## Install by hand without RetroArch Flatpak
 
 Use these steps instead of the setup tool for a standalone, EmuDeck or other
-RetroArch installation. Each variant keeps its cores and system files in its own
-directories, so confirm them in your installation first. Quit RetroArch and
-ES-DE before copying anything.
+RetroArch installation, or for RetroArch Flatpak without ES-DE. Each variant
+keeps its cores and system files in its own directories, so confirm them in your
+installation first. For RetroArch Flatpak the usual directories are
+`$HOME/.var/app/org.libretro.RetroArch/config/retroarch/cores` and
+`$HOME/.var/app/org.libretro.RetroArch/config/retroarch/system`. If you do not
+use ES-DE, stop after the firmware step. Quit RetroArch and ES-DE before copying
+anything.
 
 In the terminal you used to download and verify, set these variables:
 
