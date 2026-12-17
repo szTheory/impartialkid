@@ -140,9 +140,9 @@ back.
    If a `Backup of the original es_systems.xml:` line appears, write that path
    down too.
 
-If another copy of the core sits in a directory that ES-DE searches before the
-Flatpak one, setup refuses even with `--replace`. Move that copy yourself. This
-version's tool cannot install the rc.1 archive, and `--recover` handles only
+If a different core with the same name sits in a directory that ES-DE searches
+before the Flatpak one, setup refuses even with `--replace`. Move that file
+yourself. This version's tool cannot install the rc.1 archive, and `--recover` handles only
 interrupted runs, so use the steps below to go back.
 
 ### Roll back
