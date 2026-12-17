@@ -68,6 +68,10 @@ firmware files, then copy them into the RetroArch system directory:
     cp -n -- "${OWNED_PSU1:?Set OWNED_PSU1 to your PSU 1 firmware file}" "$SYSTEM_DIR/sl31253.rom"
     cp -n -- "${OWNED_PSU2:?Set OWNED_PSU2 to your PSU 2 firmware file}" "$SYSTEM_DIR/sl31254.rom"
 
+Some versions of `cp`, including coreutils 9.4 and 9.5, warn that the behavior
+of `-n` is non-portable. You can ignore that warning here and in the manual
+steps: an existing file is still kept.
+
 Setup only reads the firmware and checks the 1 KiB length and documented
 identity of each file. It never writes them. Fix whatever it reports and run it
 again. If a destination already exists, compare it with the intended file
