@@ -123,9 +123,9 @@ square-wave periods of 1,820, 3,640 and 14,560 Phi periods. At the NTSC Phi
 rate these are about 983.4, 491.7 and 122.9 Hz. Selector `00` is silent. A
 transition from silence to an active selector starts a 50 ms linear envelope.
 Row writes and changes between active selectors leave the envelope running.
-The envelope's shape, amplitude and decay match the modeled board circuit.
-Their accuracy against original hardware is unverified, and speaker acoustics
-have not been measured. The native API returns signed 16-bit mono at
+The envelope's shape, amplitude and decay follow the emulator's model of the
+board circuit and have not been checked against hardware, so their accuracy is
+unverified. Speaker acoustics have not been measured. The native API returns signed 16-bit mono at
 48 kHz; libretro duplicates the samples into stereo at the ABI edge. The exact
 rational frame average is 792.9857 samples, with 792 and 793 samples in the
 first two frames and 475,791 samples across 600 frames.
