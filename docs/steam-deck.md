@@ -118,6 +118,12 @@ the command.
 
 ### Upgrade
 
+These steps are for RetroArch Flatpak with ES-DE. If you installed rc.1 another
+way, for example into a standalone or EmuDeck RetroArch, use
+[Install by hand](#install-by-hand-without-retroarch-flatpak) instead. It keeps
+the rc.1 core as `impartialkid_libretro.so.backup`. Copy that file back to roll
+back.
+
 1. Quit RetroArch and ES-DE.
 2. Download and verify the new version as described above, in a new directory.
 3. In the same terminal, run the setup tool with `--replace`. Without that
