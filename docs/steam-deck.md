@@ -187,7 +187,10 @@ copies it to `impartialkid_libretro.so.backup`, and refuses if that backup name
 is taken:
 
     TARGET="$RETROARCH_CORE_DIR/impartialkid_libretro.so"
-    if [ ! -e "$TARGET" ]; then
+    if [ ! -f "$CORE" ] || [ ! -d "$RETROARCH_CORE_DIR" ]; then
+      printf '%s\n' 'Nothing copied: set CORE and RETROARCH_CORE_DIR first.' >&2
+      false
+    elif [ ! -e "$TARGET" ]; then
       cp -n -- "$CORE" "$TARGET"
     elif ! cmp -s -- "$CORE" "$TARGET"; then
       if [ -e "$TARGET.backup" ]; then
