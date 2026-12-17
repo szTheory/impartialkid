@@ -216,8 +216,8 @@ to the previous core, copy the `.backup` file over the installed one.
 
 Copy the firmware without overwriting existing files:
 
-    [ -e "$RETROARCH_SYSTEM_DIR/sl31253.rom" ] || cp -n -- "$OWNED_PSU1" "$RETROARCH_SYSTEM_DIR/sl31253.rom"
-    [ -e "$RETROARCH_SYSTEM_DIR/sl31254.rom" ] || cp -n -- "$OWNED_PSU2" "$RETROARCH_SYSTEM_DIR/sl31254.rom"
+    [ -e "$RETROARCH_SYSTEM_DIR/sl31253.rom" ] || cp -n -- "${OWNED_PSU1:?}" "${RETROARCH_SYSTEM_DIR:?}/sl31253.rom"
+    [ -e "$RETROARCH_SYSTEM_DIR/sl31254.rom" ] || cp -n -- "${OWNED_PSU2:?}" "${RETROARCH_SYSTEM_DIR:?}/sl31254.rom"
 
 The core checks the length and documented identity of each firmware file. If a
 file was already there, compare it with yours.
