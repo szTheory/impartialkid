@@ -81,11 +81,14 @@ if ! scan_private_paths "$scan_test_dir/clean" . >/dev/null 2>&1 ||
 fi
 
 in_checkout=false
-if git -C "$root" rev-parse --show-toplevel >/dev/null 2>&1; then
+toplevel=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)
+# An export nested inside another checkout is not itself a checkout.
+if [ -n "$toplevel" ] &&
+    [ "$(CDPATH= cd -- "$toplevel" && pwd -P)" = "$(CDPATH= cd -- "$root" && pwd -P)" ]; then
     in_checkout=true
     tracked_paths=$(git -C "$root" ls-files)
     while IFS= read -r tracked_path; do
-        # An export nested inside another checkout tracks nothing here.
+        # A checkout with no tracked files yields one empty line.
         [ -n "$tracked_path" ] || continue
         entry=${tracked_path%%/*}
         case " $publishable_paths " in
