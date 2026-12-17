@@ -1,9 +1,31 @@
 # Impartialkid
 
-Impartialkid is an early-stage portable C emulator project for the Fairchild
-Channel F. Its first public slice is a deterministic, project-authored NTSC
-diagnostic that runs through the native machine, libretro ABI, and a scoped
-libfuturo profile.
+Impartialkid is an early-stage Fairchild Channel F emulator written in portable
+C. It runs original NTSC Channel F software as a libretro core.
+
+## Get it
+
+[v1.2.0-rc.2](https://github.com/szTheory/impartialkid/releases/tag/v1.2.0-rc.2)
+is a prerelease for Linux x86-64. Follow the
+[Steam Deck install guide](docs/steam-deck.md), which covers RetroArch Flatpak
+with ES-DE, upgrading, rolling back and installing by hand.
+
+You supply your own NTSC firmware (`sl31253.rom` and `sl31254.rom`) and
+cartridge files. None are included.
+
+## What works
+
+The core accepts four cartridges: Videocart 1, Video Whizball, Pro Football and
+Videocart 2 (Desert Fox / Shooting Gallery). Other cartridges are refused. The
+[release notes](https://github.com/szTheory/impartialkid/releases/tag/v1.2.0-rc.2)
+say what was checked for this build and where.
+
+There are no save states yet; they are planned next. See the
+[video and sound model](docs/channel-f-ntsc.md) for controls and for what has
+not been compared with original hardware.
+
+The repository also holds a project-authored diagnostic that runs through the
+native machine, libretro and a scoped libfuturo profile.
 
 ## Public check
 
