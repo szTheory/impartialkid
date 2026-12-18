@@ -681,6 +681,17 @@ static void put_le(uint8_t *out, uint64_t value, size_t bytes)
     }
 }
 
+static uint64_t get_le(const uint8_t *in, size_t bytes)
+{
+    uint64_t value = 0u;
+    size_t index;
+
+    for (index = 0u; index < bytes; ++index) {
+        value |= (uint64_t)in[index] << (8u * index);
+    }
+    return value;
+}
+
 static uint32_t test_crc32(const uint8_t *data, size_t size)
 {
     uint32_t crc = UINT32_C(0xffffffff);
@@ -998,6 +1009,19 @@ static int apply_range_rows(ik_machine *machine,
     return 1;
 }
 
+static void build_diagnostic_image(const uint8_t *program, size_t size,
+                                   uint8_t image[IK_IMAGE_SIZE])
+{
+    memset(image, 0, IK_IMAGE_SIZE);
+    image[0] = (uint8_t)'I';
+    image[1] = (uint8_t)'K';
+    image[2] = (uint8_t)'D';
+    image[3] = (uint8_t)'1';
+    if (size <= IK_FIRMWARE_WINDOW_SIZE) {
+        memcpy(image + IK_IMAGE_HEADER_SIZE, program, size);
+    }
+}
+
 static int test_range_matrix(void)
 {
     static const range_row original_rows[] = {
@@ -1106,6 +1130,292 @@ done:
     return ok;
 }
 
+static int bytes_contains(const uint8_t *haystack, size_t haystack_size,
+                          const uint8_t *needle, size_t needle_size)
+{
+    size_t index;
+
+    if (needle_size == 0u || haystack_size < needle_size) return 0;
+    for (index = 0u; index + needle_size <= haystack_size; ++index) {
+        if (memcmp(haystack + index, needle, needle_size) == 0) return 1;
+    }
+    return 0;
+}
+
+static int test_no_media_bytes(void)
+{
+    uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t cart[32];
+    uint8_t marker_one[32];
+    uint8_t marker_two[32];
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    guest_program program;
+    ik_machine *machine = NULL;
+    ik_run_result result;
+    size_t index;
+    int ok = 0;
+
+    if (!build_state_program(&program) || program.size > 0x100u) {
+        (void)fail("media-leak fixture program does not fit before the marker");
+        return 0;
+    }
+    memset(psu1, 0, sizeof(psu1));
+    memset(cart, 0, sizeof(cart));
+    memcpy(psu1, program.bytes, program.size);
+    for (index = 0u; index < sizeof(marker_one); ++index) {
+        marker_one[index] = (uint8_t)(0xe0u + (uint8_t)(index % 31u));
+        marker_two[index] = (uint8_t)(0xa0u + (uint8_t)(index % 31u));
+    }
+    memcpy(psu1 + 0x100u, marker_one, sizeof(marker_one));
+    memcpy(cart, marker_two, sizeof(marker_two));
+
+    if (!create_original_machine_spans(psu1, sizeof(psu1), cart, sizeof(cart),
+                                       &machine) ||
+        !set_original_input(machine, 0x08u) ||
+        ik_machine_run(machine, 1500u, &result) != IK_STATUS_OK ||
+        ik_machine_state_save(machine, state, sizeof(state)) != IK_STATUS_OK) {
+        (void)fail("could not build the media-leak fixture");
+        goto done;
+    }
+    if (IK_MACHINE_STATE_SIZE != 36176u) {
+        (void)fail("the state size is not the pinned 36176 bytes");
+        goto done;
+    }
+    if (bytes_contains(state, sizeof(state), marker_one, sizeof(marker_one))) {
+        (void)fail("firmware marker bytes appeared in the state");
+        goto done;
+    }
+    if (bytes_contains(state, sizeof(state), marker_two, sizeof(marker_two))) {
+        (void)fail("cartridge marker bytes appeared in the state");
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
+static int test_header_identity(void)
+{
+    uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t image[IK_IMAGE_SIZE];
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    uint8_t resaved[IK_MACHINE_STATE_SIZE];
+    guest_program program;
+    ik_machine *machine = NULL;
+    ik_run_result result;
+    int ok = 0;
+
+    if (!build_state_program(&program)) {
+        return fail("header fixture program could not be assembled");
+    }
+    memset(psu1, 0, sizeof(psu1));
+    memset(psu2, 0, sizeof(psu2));
+    memcpy(psu1, program.bytes, program.size);
+
+    /* Original profile with a cart: all three CRC words are populated. */
+    if (!create_original_machine_spans(psu1, sizeof(psu1),
+                                       test_cart_program,
+                                       sizeof(test_cart_program), &machine) ||
+        !set_original_input(machine, 0x08u) ||
+        ik_machine_run(machine, 1500u, &result) != IK_STATUS_OK ||
+        ik_machine_state_save(machine, state, sizeof(state)) != IK_STATUS_OK) {
+        (void)fail("could not build the original header fixture");
+        goto done;
+    }
+    if (get_le(state + STATE_OFF_VERSION, 2u) != 1u ||
+        get_le(state + STATE_OFF_HEADER_SIZE, 2u) != 64u ||
+        get_le(state + STATE_OFF_TOTAL_SIZE, 4u) != 36176u ||
+        get_le(state + STATE_OFF_BEHAVIOUR, 4u) !=
+            (uint64_t)IK_BEHAVIOUR_REVISION ||
+        get_le(state + STATE_OFF_PROFILE, 1u) != 1u ||
+        get_le(state + STATE_OFF_CART_SIZE, 4u) !=
+            (uint64_t)sizeof(test_cart_program) ||
+        get_le(state + STATE_OFF_MEDIA_CRC, 4u) !=
+            (uint64_t)test_crc32(psu1, sizeof(psu1)) ||
+        get_le(state + STATE_OFF_MEDIA_CRC + 4u, 4u) !=
+            (uint64_t)test_crc32(psu2, sizeof(psu2)) ||
+        get_le(state + STATE_OFF_MEDIA_CRC + 8u, 4u) !=
+            (uint64_t)test_crc32(test_cart_program,
+                                 sizeof(test_cart_program))) {
+        (void)fail("the original profile header identity is wrong");
+        goto done;
+    }
+    ik_machine_destroy(machine);
+    machine = NULL;
+
+    /* Diagnostic profile: the whole image CRC occupies slot 0 only. */
+    build_diagnostic_image(program.bytes, program.size, image);
+    if (ik_machine_create(&machine, (ik_allocator){0}) != IK_STATUS_OK ||
+        ik_machine_load(machine, image, sizeof(image)) != IK_STATUS_OK ||
+        ik_machine_cold_reset(machine) != IK_STATUS_OK ||
+        ik_machine_set_input(machine, 0x08u) != IK_STATUS_OK ||
+        ik_machine_run(machine, 1500u, &result) != IK_STATUS_OK ||
+        ik_machine_state_save(machine, state, sizeof(state)) != IK_STATUS_OK) {
+        (void)fail("could not build the diagnostic header fixture");
+        goto done;
+    }
+    if (get_le(state + STATE_OFF_PROFILE, 1u) != 0u ||
+        get_le(state + STATE_OFF_CART_SIZE, 4u) != 0u ||
+        get_le(state + STATE_OFF_MEDIA_CRC, 4u) !=
+            (uint64_t)test_crc32(image, sizeof(image)) ||
+        get_le(state + STATE_OFF_MEDIA_CRC + 4u, 4u) != 0u ||
+        get_le(state + STATE_OFF_MEDIA_CRC + 8u, 4u) != 0u) {
+        (void)fail("the diagnostic profile header identity is wrong");
+        goto done;
+    }
+    ik_machine_destroy(machine);
+    machine = NULL;
+
+    /* Empty socket: valid media with cart size 0 and a zero third word. */
+    if (!create_original_machine_spans(psu1, sizeof(psu1), NULL, 0u,
+                                       &machine) ||
+        !set_original_input(machine, 0x08u) ||
+        ik_machine_run(machine, 1500u, &result) != IK_STATUS_OK ||
+        ik_machine_state_save(machine, state, sizeof(state)) != IK_STATUS_OK) {
+        (void)fail("could not build the empty-socket header fixture");
+        goto done;
+    }
+    if (get_le(state + STATE_OFF_CART_SIZE, 4u) != 0u ||
+        get_le(state + STATE_OFF_MEDIA_CRC + 8u, 4u) != 0u ||
+        ik_machine_state_load(machine, state, sizeof(state)) != IK_STATUS_OK ||
+        ik_machine_state_save(machine, resaved, sizeof(resaved)) !=
+            IK_STATUS_OK ||
+        memcmp(state, resaved, sizeof(state)) != 0) {
+        (void)fail("the empty-socket header or round trip is wrong");
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
+static int test_revision_tolerance(void)
+{
+    uint8_t valid[IK_MACHINE_STATE_SIZE];
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    uint8_t video[IK_VIDEO_BUFFER_SIZE];
+    int16_t audio[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
+    ik_video_info video_info;
+    ik_audio_info audio_info;
+    ik_run_result result;
+    ik_machine *machine = NULL;
+    int ok = 0;
+
+    if (!make_running_fixture(IK_TEST_PROFILE_ORIGINAL, 0, valid, &machine)) {
+        (void)fail("could not build the revision-tolerance fixture");
+        goto done;
+    }
+    memcpy(state, valid, sizeof(state));
+    put_le(state + STATE_OFF_BEHAVIOUR, 99u, 4u);
+    rewrite_state_crc(state);
+    if (ik_machine_state_load(machine, state, sizeof(state)) != IK_STATUS_OK ||
+        !run_frame(machine, &result, video, &video_info, audio, &audio_info)) {
+        (void)fail("a different behaviour revision was refused or did not run");
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
+static int check_latch_round_trip(int profile, const uint8_t *program,
+                                  size_t size, ik_stop_reason expected,
+                                  const char *label)
+{
+    ik_machine *stopped = NULL;
+    ik_machine *fresh = NULL;
+    ik_run_result fault;
+    ik_run_result again;
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    int ok = 0;
+
+    if (!create_profile_machine(profile, program, size, &stopped) ||
+        !create_profile_machine(profile, program, size, &fresh)) {
+        return fail_label("could not build the latch fixtures", label);
+    }
+    if (ik_machine_run(stopped, 100000u, &fault) != IK_STATUS_OK ||
+        fault.stop_reason != expected ||
+        ik_machine_state_save(stopped, state, sizeof(state)) != IK_STATUS_OK) {
+        (void)fail_label("a stopped machine did not save its latch", label);
+        goto done;
+    }
+    if (ik_machine_state_load(fresh, state, sizeof(state)) != IK_STATUS_OK ||
+        ik_machine_run(fresh, 100000u, &again) != IK_STATUS_OK ||
+        again.stop_reason != expected || again.guest_cycles != 0u ||
+        again.pc0 != fault.pc0) {
+        (void)fail_label("a loaded latch did not reproduce its stop", label);
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(stopped);
+    ik_machine_destroy(fresh);
+    return ok;
+}
+
+static int test_latch_round_trip(void)
+{
+    /* LI, then a reserved encoding that must latch the stop. */
+    static const uint8_t illegal_opcode[] = {0x20u, 0x11u, 0x2du, 0x20u, 0x22u};
+    /* DCI 0x1000 then LM reads an unmapped data address. */
+    static const uint8_t unmapped_data[] = {0x2au, 0x10u, 0x00u, 0x16u, 0x2bu};
+    /* JMP 0x1000 fetches outside the mapped windows. */
+    static const uint8_t unmapped_fetch[] = {0x29u, 0x10u, 0x00u, 0x2bu, 0x2bu};
+
+    return check_latch_round_trip(IK_TEST_PROFILE_ORIGINAL, illegal_opcode,
+                                  sizeof(illegal_opcode),
+                                  IK_STOP_ILLEGAL_OPCODE, "illegal opcode") &&
+           check_latch_round_trip(IK_TEST_PROFILE_DIAGNOSTIC, unmapped_data,
+                                  sizeof(unmapped_data),
+                                  IK_STOP_UNMAPPED_DATA, "unmapped data") &&
+           check_latch_round_trip(IK_TEST_PROFILE_DIAGNOSTIC, unmapped_fetch,
+                                  sizeof(unmapped_fetch),
+                                  IK_STOP_UNMAPPED_FETCH, "unmapped fetch");
+}
+
+static int test_running_state_clears_latch(void)
+{
+    static const uint8_t program[] = {0x20u, 0x11u, 0x2du, 0x20u, 0x22u};
+    ik_machine *stopped = NULL;
+    ik_machine *running = NULL;
+    ik_run_result result;
+    uint8_t running_state[IK_MACHINE_STATE_SIZE];
+    int ok = 0;
+
+    if (!create_original_machine(program, sizeof(program), &stopped) ||
+        !create_original_machine(program, sizeof(program), &running)) {
+        return fail("could not build the latch-clearing fixtures");
+    }
+    if (ik_machine_run(stopped, 100000u, &result) != IK_STATUS_OK ||
+        result.stop_reason != IK_STOP_ILLEGAL_OPCODE ||
+        ik_machine_state_save(running, running_state, sizeof(running_state)) !=
+            IK_STATUS_OK ||
+        ik_machine_state_load(stopped, running_state, sizeof(running_state)) !=
+            IK_STATUS_OK) {
+        (void)fail("could not load a running state over the stopped machine");
+        goto done;
+    }
+    if (ik_machine_run(stopped, 2u, &result) != IK_STATUS_OK ||
+        result.stop_reason != IK_STOP_BUDGET) {
+        (void)fail("a running state did not clear the latched stop");
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(stopped);
+    ik_machine_destroy(running);
+    return ok;
+}
+
 static int both_profiles(int (*test_fn)(int))
 {
     return test_fn(IK_TEST_PROFILE_DIAGNOSTIC) &&
@@ -1123,7 +1433,7 @@ int main(void)
     int failed = 0;
 
     puts("TAP version 13");
-    puts("1..14");
+    puts("1..19");
     if (both_profiles(test_mid_run_equality)) {
         puts("ok 1 - a mid-run state continues byte for byte on both profiles, fresh and used");
     } else {
@@ -1211,6 +1521,36 @@ int main(void)
         puts("ok 14 - 27 re-checksummed out-of-range rows are refused as state corrupt");
     } else {
         puts("not ok 14 - 27 re-checksummed out-of-range rows are refused as state corrupt");
+        failed = 1;
+    }
+    if (test_no_media_bytes()) {
+        puts("ok 15 - generated firmware and cartridge markers never appear in the saved state");
+    } else {
+        puts("not ok 15 - generated firmware and cartridge markers never appear in the saved state");
+        failed = 1;
+    }
+    if (test_header_identity()) {
+        puts("ok 16 - the header carries profile, cart size, media CRCs and behaviour revision");
+    } else {
+        puts("not ok 16 - the header carries profile, cart size, media CRCs and behaviour revision");
+        failed = 1;
+    }
+    if (test_revision_tolerance()) {
+        puts("ok 17 - a state with a different behaviour revision and a correct CRC still loads and runs");
+    } else {
+        puts("not ok 17 - a state with a different behaviour revision and a correct CRC still loads and runs");
+        failed = 1;
+    }
+    if (test_latch_round_trip()) {
+        puts("ok 18 - every latching stop round trips through save and load");
+    } else {
+        puts("not ok 18 - every latching stop round trips through save and load");
+        failed = 1;
+    }
+    if (test_running_state_clears_latch()) {
+        puts("ok 19 - a running state loaded over a stopped machine clears the latch");
+    } else {
+        puts("not ok 19 - a running state loaded over a stopped machine clears the latch");
         failed = 1;
     }
     return failed ? EXIT_FAILURE : EXIT_SUCCESS;
