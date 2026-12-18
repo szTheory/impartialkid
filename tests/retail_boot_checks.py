@@ -335,14 +335,16 @@ class IdentityTests(unittest.TestCase):
         keys = ("frames", "max_first_cart_fetch_frame", "first_cart_fetch_address",
                 "max_first_mixed_frame")
         expected = {"videocart-1": (240, 1, 0x0802, 100),
+                    "videocart-2": (240, 1, 0x0802, 100),
                     "video-whizball": (300, 1, 0x0802, 293),
                     "pro-football": (240, 1, 0x0802, 200)}
         for name, values in expected.items():
             self.assertEqual(tuple(rows[name][key] for key in keys), values, name)
-        self.assertEqual((rows["videocart-1"]["press"], rows["videocart-1"]["press_frame"],
-                          rows["videocart-1"]["press_hold"],
-                          rows["videocart-1"]["max_response_frames"]),
-                         ((CHECK.PANEL_START, 0, 0), 120, 20, 60))
+        for name in ("videocart-1", "videocart-2"):
+            with self.subTest(name):
+                self.assertEqual((rows[name]["press"], rows[name]["press_frame"],
+                                  rows[name]["press_hold"], rows[name]["max_response_frames"]),
+                                 ((CHECK.PANEL_START, 0, 0), 120, 20, 60))
 
     def test_module_registration_precedes_execution(self):
         for path in (ROOT / "tools" / "check-retail-boot.py", Path(__file__)):
@@ -365,6 +367,7 @@ class RunThroughTests(unittest.TestCase):
         workspace = Workspace(self)
         cases = (
             ("videocart-1", 240, 100, 60, "response_frames", 61, "input response"),
+            ("videocart-2", 240, 100, 60, "response_frames", 61, "input response"),
             ("video-whizball", 300, 293, None, "first_mixed_frame", 294, "first mixed frame"),
             ("pro-football", 240, 200, None, "first_mixed_frame", 201, "first mixed frame"),
         )

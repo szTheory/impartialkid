@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Owner-local boot and input check for a three-title Channel F replay set.
+"""Owner-local boot and input check for a four-title Channel F replay batch.
 
 Pins the core by SHA-256 (there is no default pin), checks the firmware pair and
 each cartridge by exact size and CRC-32, then runs the core through its native
 interface and asserts bounds on the boot and on the response to scripted input.
 
-Videocart 1 and Pro Football have boot limits calibrated with --observe on the
-pinned core, and Videocart 1 also asserts its response to the panel Start press.
-Video Whizball uses its earlier boot limits. Use --observe to record
-measurements without asserting the bounds. Reports hold measurements only,
-with no media bytes, pixels or per-frame hashes.
+The default batch is catalog/replay-batch-1.json; --batch reloads another
+manifest. A calibrated row asserts its bounds. A structural row is an
+observation recorded as structural-only and never a pass. Videocart 1 and
+Videocart 2 assert their panel Start response; Video Whizball and Pro Football
+report that input is not asserted. Use --observe to record measurements without
+asserting the bounds. Reports hold measurements only, with no media bytes,
+pixels or per-frame hashes.
 
 Exit status: 0 pass, 1 refusal or violation, 2 usage.
 """

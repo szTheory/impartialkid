@@ -83,6 +83,33 @@ class CommittedManifestTests(unittest.TestCase):
                         self.assertGreaterEqual(row["bounds"]["max_response_frames"],
                                                 observed["response_frames"])
 
+    def test_observed_bounds_cover_the_recorded_observation(self):
+        for row in self.batch["titles"]:
+            calibration = row["calibration"]
+            if calibration["source"] != "observed":
+                continue
+            with self.subTest(row["key"]):
+                observed = calibration["observed"]
+                self.assertGreaterEqual(row["bounds"]["max_first_mixed_frame"],
+                                        observed["first_mixed_frame"])
+                if row["bounds"]["response_required"]:
+                    self.assertGreaterEqual(row["bounds"]["max_response_frames"],
+                                            observed["response_frames"])
+
+    def test_recorded_evidence_rows_name_their_route(self):
+        rows = [row for row in self.batch["titles"]
+                if row["calibration"]["source"] == "recorded-evidence"]
+        self.assertTrue(rows)
+        for row in rows:
+            with self.subTest(row["key"]):
+                self.assertTrue(row["calibration"]["route"].strip())
+
+    def test_videocart_2_has_its_own_observation(self):
+        calibration = self.rows["videocart-2"]["calibration"]
+        self.assertEqual(calibration["source"], "observed")
+        self.assertRegex(calibration["core_sha256"], r"^[0-9a-f]{64}$")
+        self.assertRegex(calibration["date"], r"^\d{4}-\d{2}-\d{2}$")
+
     def test_every_file_is_a_bare_basename(self):
         for row in self.batch["titles"]:
             with self.subTest(row["key"]):
