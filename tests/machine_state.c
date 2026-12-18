@@ -1489,6 +1489,153 @@ static int test_golden_digest(void)
     return 1;
 }
 
+/* ---- deterministic fuzz harness -------------------------------------- */
+
+#define STATE_FUZZ_ITERATIONS 10000u
+
+typedef struct fuzz_range {
+    size_t offset;
+    size_t length;
+} fuzz_range;
+
+static uint32_t xorshift32(uint32_t *state)
+{
+    uint32_t value = *state;
+
+    value ^= value << 13u;
+    value ^= value >> 17u;
+    value ^= value << 5u;
+    *state = value;
+    return value;
+}
+
+static void mutate_bytes(uint8_t *state, uint32_t *rng,
+                         const fuzz_range *ranges, size_t range_count)
+{
+    const fuzz_range *range = &ranges[xorshift32(rng) % (uint32_t)range_count];
+    unsigned count = 1u + (xorshift32(rng) % 8u);
+    size_t start;
+    unsigned index;
+
+    /* Distinct offsets within the range, so the mutation always changes at
+     * least one byte instead of cancelling itself out. */
+    if ((size_t)count > range->length) count = (unsigned)range->length;
+    start = (size_t)(xorshift32(rng) % (uint32_t)range->length);
+    for (index = 0u; index < count; ++index) {
+        size_t at = range->offset + (start + (size_t)index) % range->length;
+        state[at] ^= (uint8_t)((xorshift32(rng) >> 8u) | 1u);
+    }
+}
+
+static int run_fuzz(void)
+{
+    static const fuzz_range format_ranges[] = {
+        {0u, 8u}, {8u, 2u}, {10u, 2u}, {12u, 4u}, {21u, 3u}, {44u, 20u}
+    };
+    static const fuzz_range media_ranges[] = {
+        {20u, 1u}, {24u, 4u}, {28u, 12u}
+    };
+    static const fuzz_range payload_ranges[] = {
+        {IK_MACHINE_STATE_HEADER_SIZE,
+         IK_MACHINE_STATE_SIZE - IK_MACHINE_STATE_HEADER_SIZE}
+    };
+    uint8_t valid[IK_MACHINE_STATE_SIZE];
+    uint8_t candidate[IK_MACHINE_STATE_SIZE];
+    guest_program program;
+    ik_machine *machine = NULL;
+    ik_run_result result;
+    uint32_t rng = UINT32_C(0x9e3779b9);
+    unsigned counts[4] = {0u, 0u, 0u, 0u}; /* ok, format, media, corrupt */
+    unsigned iteration;
+    int ok = 0;
+
+    if (!build_golden_state(valid) || !build_state_program(&program) ||
+        !create_original_machine(program.bytes, program.size, &machine)) {
+        return 0;
+    }
+
+    /* The clean load before the loop is the accepted outcome; iteration 0 is
+     * the first mutated state and is never a clean load. */
+    if (ik_machine_state_load(machine, valid, sizeof(valid)) != IK_STATUS_OK) {
+        (void)fail("the valid fuzz seed state did not load");
+        goto done;
+    }
+    ++counts[0];
+
+    for (iteration = 0u; iteration < STATE_FUZZ_ITERATIONS; ++iteration) {
+        ik_status expected = IK_STATUS_OK;
+        ik_status status;
+        int payload_crc_rewrite = 0;
+
+        memcpy(candidate, valid, sizeof(candidate));
+        if (iteration < 2500u) {
+            mutate_bytes(candidate, &rng, format_ranges,
+                         sizeof(format_ranges) / sizeof(format_ranges[0]));
+            expected = IK_STATUS_STATE_FORMAT;
+        } else if (iteration < 5000u) {
+            mutate_bytes(candidate, &rng, media_ranges,
+                         sizeof(media_ranges) / sizeof(media_ranges[0]));
+            rewrite_state_crc(candidate);
+            expected = IK_STATUS_STATE_MEDIA;
+        } else if (iteration < 7500u) {
+            mutate_bytes(candidate, &rng, payload_ranges,
+                         sizeof(payload_ranges) / sizeof(payload_ranges[0]));
+            expected = IK_STATUS_STATE_CORRUPT;
+        } else {
+            mutate_bytes(candidate, &rng, payload_ranges,
+                         sizeof(payload_ranges) / sizeof(payload_ranges[0]));
+            rewrite_state_crc(candidate);
+            payload_crc_rewrite = 1;
+        }
+
+        if (ik_machine_cold_reset(machine) != IK_STATUS_OK) {
+            (void)fail("could not reset the fuzz destination machine");
+            goto done;
+        }
+        status = ik_machine_state_load(machine, candidate, sizeof(candidate));
+        switch (status) {
+        case IK_STATUS_OK: ++counts[0]; break;
+        case IK_STATUS_STATE_FORMAT: ++counts[1]; break;
+        case IK_STATUS_STATE_MEDIA: ++counts[2]; break;
+        case IK_STATUS_STATE_CORRUPT: ++counts[3]; break;
+        default:
+            (void)fail_label("fuzz load returned an undocumented status",
+                             ik_status_name(status));
+            goto done;
+        }
+        if (payload_crc_rewrite) {
+            if (status != IK_STATUS_OK &&
+                status != IK_STATUS_STATE_CORRUPT) {
+                (void)fail_label("fuzz bucket produced an unexpected status",
+                                 ik_status_name(status));
+                goto done;
+            }
+        } else if (status != expected) {
+            fprintf(stderr,
+                    "ASSERT_FAIL: fuzz bucket produced status %s at iteration %u\n",
+                    ik_status_name(status), iteration);
+            goto done;
+        }
+        if (status == IK_STATUS_OK &&
+            ik_machine_run(machine, 1000u, &result) != IK_STATUS_OK) {
+            (void)fail("an accepted fuzz state could not run");
+            goto done;
+        }
+    }
+
+    printf("state fuzz: %u iterations, ok=%u format=%u media=%u corrupt=%u\n",
+           STATE_FUZZ_ITERATIONS, counts[0], counts[1], counts[2], counts[3]);
+    if (counts[0] < 1u || counts[1] < 1u || counts[2] < 1u || counts[3] < 1u) {
+        (void)fail("fuzz did not observe every outcome class");
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
 /* Negative-control scenario: an original-profile guest that latches a tone once
  * and then loops without touching port 5, so tone_envelope_remaining stays
  * live across the save point. A codec that omits that field restores silence
@@ -1590,6 +1737,10 @@ int main(int argc, char **argv)
         if (!build_golden_state(state)) return EXIT_FAILURE;
         printf("%016" PRIx64 "\n", fnv1a64(state, sizeof(state)));
         return EXIT_SUCCESS;
+    }
+
+    if (argc == 2 && strcmp(argv[1], "--fuzz") == 0) {
+        return run_fuzz() ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
     if (argc == 2 && strcmp(argv[1], "--negative-control") == 0) {

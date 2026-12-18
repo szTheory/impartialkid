@@ -112,6 +112,22 @@ if(BUILD_TESTING)
     ik_enable_warnings(machine_state)
     add_test(NAME machine_state COMMAND machine_state)
 
+    # Sanitized deterministic loader fuzz. It builds the codec source directly
+    # so the sanitizer flags stay scoped to this target only.
+    add_executable(machine_state_fuzz tests/machine_state.c src/machine.c)
+    target_include_directories(machine_state_fuzz PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    ik_enable_warnings(machine_state_fuzz)
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(machine_state_fuzz PRIVATE
+            -fsanitize=address,undefined -fno-sanitize-recover=all
+            -fno-omit-frame-pointer -g)
+        target_link_options(machine_state_fuzz PRIVATE
+            -fsanitize=address,undefined -fno-sanitize-recover=all)
+    endif()
+    add_test(NAME state_fuzz COMMAND machine_state_fuzz --fuzz)
+    set_tests_properties(state_fuzz PROPERTIES TIMEOUT 180)
+
     add_executable(libretro_abi tests/libretro_abi.c)
     target_include_directories(libretro_abi PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro"
@@ -311,7 +327,8 @@ if(BUILD_TESTING)
         channel_f_f8 channel_f_devices f8_reset_cart diagnostic_devices diagnostic_replay
         machine_rule_negative_control libretro_abi channel_f_no_content
         production_media_refusal staged_diagnostic setup_steam_deck promote_rehearsal
-        native_boot_trace retail_boot_checks machine_state)
+        native_boot_trace retail_boot_checks machine_state
+        state_fuzz state_negative_control)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         list(APPEND IK_REQUIRED_TESTS
             libfuturo_source libfuturo_relocated libfuturo_content_contract)
