@@ -1584,7 +1584,7 @@ static uint32_t crc_with_tail(const uint8_t *prefix, size_t prefix_size, uint32_
 
 /* GF(2) solve for the final four bytes so the image hashes to the catalog
  * tuple. The filler is 0x2b, which is not a recognized container magic. */
-static int forge_crc(uint8_t *image, size_t size, uint32_t target)
+static int solve_crc_tail(uint8_t *image, size_t size, uint32_t target)
 {
     uint32_t base;
     uint32_t columns[32];
@@ -1596,7 +1596,6 @@ static int forge_crc(uint8_t *image, size_t size, uint32_t target)
     unsigned bit;
 
     if (size < 4u) return 0;
-    memset(image, 0x2b, size);
     base = crc_with_tail(image, size - 4u, 0u);
     for (bit = 0u; bit < 32u; ++bit) {
         columns[bit] = crc_with_tail(image, size - 4u, (uint32_t)1u << bit) ^ base;
@@ -1630,6 +1629,48 @@ static int forge_crc(uint8_t *image, size_t size, uint32_t target)
     image[size - 2u] = (uint8_t)((word >> 16u) & 0xffu);
     image[size - 1u] = (uint8_t)((word >> 24u) & 0xffu);
     return ik_cf_crc32(image, size) == target;
+}
+
+static int forge_crc(uint8_t *image, size_t size, uint32_t target)
+{
+    if (size < 4u) return 0;
+    memset(image, 0x2b, size);
+    return solve_crc_tail(image, size, target);
+}
+
+/* A tiny original-profile program the forged admitted cart runs. It selects a
+ * visible cell (x=10, y=10) and a non-zero line palette via the two control
+ * cells, then cycles that cell's colour with a scratchpad counter. One loop
+ * iteration retires 94 Phi; a 29568-Phi frame advances the counter by 314 or
+ * 315, so the low two colour bits change every frame and a no-op state restore
+ * cannot pass the replay comparison. The tail solver rewrites the final four
+ * bytes, which stay outside the program. */
+static const uint8_t admitted_cart_program[] = {
+    /* y = 10 (tone off) */
+    0x20u, 0x35u, 0xb5u,
+    /* x = 125, colour 2: control cell selects line palette 1 */
+    0x20u, 0x02u, 0xb4u, 0x20u, 0x7fu, 0xb1u,
+    0x20u, 0x00u, 0xb0u, 0x20u, 0x20u, 0xb0u,
+    /* x = 126, colour 0 */
+    0x20u, 0x01u, 0xb4u, 0x20u, 0xffu, 0xb1u,
+    0x20u, 0x00u, 0xb0u, 0x20u, 0x20u, 0xb0u,
+    /* x = 10: the cycling data cell */
+    0x20u, 0x75u, 0xb4u,
+    /* loop: increment r0, colour = counter & 3, write the data cell */
+    0x40u, 0x1fu, 0x50u, 0x15u, 0x13u, 0x13u, 0x18u, 0xb1u,
+    0x20u, 0x00u, 0xb0u, 0x20u, 0x20u, 0xb0u,
+    0x29u, 0x08u, 0x1eu
+};
+
+/* Fill the image with NOPs, copy the program at the cart base, then solve the
+ * CRC in the unused tail. */
+static int forge_program_crc(uint8_t *image, size_t size, uint32_t target,
+                             const uint8_t *program, size_t program_size)
+{
+    if (program_size + 4u > size) return 0;
+    memset(image, 0x2b, size);
+    memcpy(image, program, program_size);
+    return solve_crc_tail(image, size, target);
 }
 
 /* Two non-legacy standard identities, distinct in size where the catalog
@@ -1668,6 +1709,7 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
     static uint8_t first_state[IK_MACHINE_STATE_SIZE];
     static uint8_t before_state[IK_MACHINE_STATE_SIZE];
     static uint8_t after_state[IK_MACHINE_STATE_SIZE];
+    static uint32_t pre_save_pixels[NO_CONTENT_WIDTH * NO_CONTENT_HEIGHT];
     static uint32_t replay_pixels[NO_CONTENT_WIDTH * NO_CONTENT_HEIGHT];
     static int16_t replay_audio[STEREO_SAMPLES];
     static size_t replay_frames;
@@ -1687,7 +1729,10 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
     if (!select_admitted_pair(&first, &second)) {
         return fail("catalog load path could not select two non-legacy admitted identities");
     }
-    make_no_content_pair(psu1, psu2);
+    /* The cart pair jumps straight to the cartridge, so the forged admitted
+     * image actually executes. A no-content pair would park in firmware and
+     * leave the cart unread. */
+    make_cart_pair(psu1, psu2);
     if (!write_file(directory, "sl31253.rom", psu1, sizeof(psu1)) ||
         !write_file(directory, "sl31254.rom", psu2, sizeof(psu2))) {
         return fail("catalog load path could not write the generated firmware pair");
@@ -1698,7 +1743,8 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
         (void)fail("catalog load path could not allocate forged images");
         goto cleanup;
     }
-    if (!forge_crc(first_image, first->size, first->crc32) ||
+    if (!forge_program_crc(first_image, first->size, first->crc32,
+                           admitted_cart_program, sizeof(admitted_cart_program)) ||
         !forge_crc(second_image, second->size, second->crc32)) {
         (void)fail("catalog load path could not forge a catalog CRC");
         goto cleanup;
@@ -1740,6 +1786,10 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
         (void)fail("newly admitted identity did not present one picture and one audio batch");
         goto cleanup;
     }
+    /* The cart program changes a visible cell every frame. Capture the frame
+     * this state belongs to so the replay comparison below cannot pass when a
+     * restore is a no-op on a constant picture. */
+    memcpy(pre_save_pixels, frontend.pixels, sizeof(pre_save_pixels));
 
     /* Save at frame N, run to N+1, then restore and replay that next frame
      * byte for byte. This is the deterministic save/replay pair EVID-05 needs
@@ -1758,6 +1808,13 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
     memcpy(replay_pixels, frontend.pixels, sizeof(replay_pixels));
     memcpy(replay_audio, frontend.stereo, sizeof(replay_audio));
     replay_frames = frontend.audio_frames;
+    /* A no-op restore would continue from frame N+1 and present frame N+2.
+     * Require the reference frame to differ from the saved frame so the
+     * equality check below proves the restore, not a constant picture. */
+    if (memcmp(pre_save_pixels, replay_pixels, sizeof(pre_save_pixels)) == 0) {
+        (void)fail("forged admitted cart did not change its picture between frames");
+        goto cleanup;
+    }
     if (!api.unserialize(first_state, sizeof(first_state))) {
         (void)fail("newly admitted identity state load was refused");
         goto cleanup;
@@ -1769,6 +1826,15 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
         memcmp(frontend.pixels, replay_pixels, sizeof(replay_pixels)) != 0 ||
         memcmp(frontend.stereo, replay_audio, sizeof(replay_audio)) != 0) {
         (void)fail("state load did not reproduce the admitted identity's next frame");
+        goto cleanup;
+    }
+    /* The restored machine must also keep evolving: the next frame differs
+     * from the replayed one, so the equality above is not a held picture. */
+    clear_capture(false);
+    api.run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+        memcmp(frontend.pixels, replay_pixels, sizeof(replay_pixels)) == 0) {
+        (void)fail("restored admitted identity held the replayed frame instead of evolving");
         goto cleanup;
     }
 
