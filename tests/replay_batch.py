@@ -124,8 +124,9 @@ class CommittedManifestTests(unittest.TestCase):
         self.assertLess(len(raw), 1024 * 1024)
         self.assertNotIn(b"\x00", raw)
         text = raw.decode("ascii")
-        self.assertNotIn("/Users/", text)
-        self.assertNotIn("/home/", text)
+        # Assembled so this source file never contains the private-path pattern.
+        for prefix in ("/" + "Users/", "/" + "home/"):
+            self.assertNotIn(prefix, text)
 
     def test_committed_bytes_are_canonical_json(self):
         expected = json.dumps(self.document, indent=2, sort_keys=True) + "\n"
