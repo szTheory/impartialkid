@@ -1,0 +1,5 @@
+display_name = "Impartialkid"
+corename = "Impartialkid"
+supported_extensions = "bin"
+savestate = "true"
+savestate_features = "serialized"

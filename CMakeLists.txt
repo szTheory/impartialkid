@@ -64,6 +64,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
             COMPONENT linux-candidate
         RUNTIME DESTINATION lib
             COMPONENT linux-candidate)
+    install(FILES impartialkid_libretro.info
+        DESTINATION lib
+        COMPONENT linux-candidate)
     install(FILES LICENSE
         DESTINATION .
         COMPONENT linux-candidate)

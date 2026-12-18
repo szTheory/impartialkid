@@ -37,6 +37,7 @@ ARCHIVE_MEMBERS = {
     "docs/channel-f-ntsc.md": 2 * 1024 * 1024,
     "docs/es-de-channelf.xml": 128 * 1024,
     "docs/steam-deck.md": 2 * 1024 * 1024,
+    "lib/impartialkid_libretro.info": 4 * 1024,
     "lib/impartialkid_libretro.so": 16 * 1024 * 1024,
     "manifest.json": 64 * 1024,
     "tools/setup-steam-deck.py": 256 * 1024,
@@ -45,6 +46,7 @@ ARCHIVE_LIMIT = 64 * 1024 * 1024
 EXPANDED_LIMIT = 32 * 1024 * 1024
 TEXT_LIMIT = 4 * 1024 * 1024
 CORE_NAME = "impartialkid_libretro.so"
+INFO_NAME = "impartialkid_libretro.info"
 CORE_LIBRARY_NAME = "Impartialkid Channel F"
 FLATPAK_APP = "org.libretro.RetroArch"
 SYSTEM_FLATPAK_EXPORTS = Path("/var/lib/flatpak/exports/bin")
@@ -76,6 +78,7 @@ class IncompleteRollback(Exception):
 class Candidate:
     core: bytes
     core_sha256: str
+    info: bytes
     template: bytes
 
 
@@ -225,10 +228,13 @@ def load_candidate(archive_path, expected_sha256):
         members = read_members(data)
         core = members["lib/impartialkid_libretro.so"]
         core_sha256 = digest(core)
+        info = members["lib/impartialkid_libretro.info"]
+        if b'savestate_features = "serialized"' not in info:
+            raise Refusal("core info does not claim serialized save states")
         check_manifest(members["manifest.json"], path.name, core_sha256)
     except (tarfile.TarError, OSError, EOFError, zlib.error, ValueError, RecursionError) as error:
         raise Refusal(f"archive {path} cannot be decoded: {error}") from error
-    return Candidate(core, core_sha256, members["docs/es-de-channelf.xml"])
+    return Candidate(core, core_sha256, info, members["docs/es-de-channelf.xml"])
 
 
 def parse_xml(data, path):
@@ -632,9 +638,10 @@ def preflight(candidate, home, environ, replace):
     launch = resolve_launch(home, environ.get("PATH", ""), read_find_rules(appdata, home))
     core_dir = launched_core_dir(launch, retroarch.cores, candidate.core_sha256)
     core_path = retroarch.cores / CORE_NAME
+    info_path = retroarch.cores / INFO_NAME
     systems_path = appdata / "custom_systems" / "es_systems.xml"
 
-    for target in (core_path, systems_path):
+    for target in (core_path, info_path, systems_path):
         if os.path.lexists(target.parent) and not target.parent.is_dir():
             raise Refusal(f"not a directory: {target.parent}")
         if os.path.lexists(target) and not stat.S_ISREG(os.lstat(target).st_mode):
@@ -651,6 +658,14 @@ def preflight(candidate, home, environ, replace):
                               "use --replace to keep it in a backup and install this one")
             changes.append(Change(core_path, candidate.core,
                                   stat.S_IMODE(os.lstat(core_path).st_mode), found, "core"))
+    if not os.path.lexists(info_path):
+        changes.append(Change(info_path, candidate.info, 0o644, None, "core-info"))
+    else:
+        found = file_digest(info_path)
+        if found != digest(candidate.info):
+            changes.append(Change(info_path, candidate.info,
+                                  stat.S_IMODE(os.lstat(info_path).st_mode), found,
+                                  "core-info"))
     existing = (read_bounded(systems_path, TEXT_LIMIT)
                 if os.path.lexists(systems_path) else None)
     edited = plan_channelf_entry(existing, candidate.template, replace, str(systems_path))
@@ -769,7 +784,7 @@ def validate_journal(journal, state_dir):
                 bad(f"{key} has the wrong type")
         target, temp, backup = entry["target"], entry["temp"], entry["backup"]
         if not absolute(target) or not (
-                os.path.basename(target) == CORE_NAME
+                os.path.basename(target) in (CORE_NAME, INFO_NAME)
                 or target.endswith("/custom_systems/es_systems.xml")):
             bad(f"target {target!r} is not one setup writes")
         if not 0 <= entry["mode"] <= 0o777:
@@ -780,7 +795,7 @@ def validate_journal(journal, state_dir):
             bad(f"temp file {temp!r} is not one setup writes")
         if backup is not None and (
                 not absolute(backup) or os.path.dirname(backup) != backups
-                or os.path.basename(backup) not in ("core", "systems")):
+                or os.path.basename(backup) not in ("core", "core-info", "systems")):
             bad(f"backup {backup!r} is not in {backups}")
         for field in ("old_sha256", "new_sha256"):
             if entry[field] is not None and not HEX.fullmatch(entry[field]):

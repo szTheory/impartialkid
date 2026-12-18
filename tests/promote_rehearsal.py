@@ -69,6 +69,7 @@ def make_tarball(*, core=CORE, manifest_edit=None, replace_members=None, extra_m
         "docs/channel-f-ntsc.md": b"notes\n",
         "docs/es-de-channelf.xml": TEMPLATE_PATH.read_bytes(),
         "docs/steam-deck.md": b"guide\n",
+        "lib/impartialkid_libretro.info": (ROOT / "impartialkid_libretro.info").read_bytes(),
         "lib/impartialkid_libretro.so": core,
         "tools/setup-steam-deck.py": SETUP_PATH.read_bytes(),
     }
@@ -438,7 +439,7 @@ module = importlib.util.module_from_spec(spec)
 sys.modules["fresh_promote"] = module
 spec.loader.exec_module(module)
 setup = module.load_setup_tool()
-candidate = setup.Candidate(b"core", "0" * 64, b"template")
+candidate = setup.Candidate(b"core", "0" * 64, b"info", b"template")
 assert candidate.core == b"core"
 """
 
@@ -1154,7 +1155,7 @@ class ReadOnlyTests(unittest.TestCase):
     def test_the_tool_is_not_part_of_the_archive(self):
         setup = tool.load_setup_tool()
         self.assertNotIn("tools/promote-rehearsal.py", setup.ARCHIVE_MEMBERS)
-        self.assertEqual(len(setup.ARCHIVE_MEMBERS), 8)
+        self.assertEqual(len(setup.ARCHIVE_MEMBERS), 9)
         for relative in ("CMakeLists.txt", ".github/workflows/public-history.yml",
                          "tools/check-linux-candidate.sh"):
             self.assertNotIn("promote-rehearsal", (ROOT / relative).read_text(encoding="utf-8"),

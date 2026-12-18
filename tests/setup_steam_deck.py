@@ -27,6 +27,7 @@ sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TOOL_PATH = ROOT / "tools" / "setup-steam-deck.py"
+INFO_PATH = ROOT / "impartialkid_libretro.info"
 TEMPLATE_PATH = ROOT / "docs" / "es-de-channelf.xml"
 
 def load_tool(path):
@@ -48,6 +49,7 @@ SYSTEM = FLATPAK + "/system"
 CONFIG = FLATPAK + "/retroarch.cfg"
 EXPORT = ".local/share/flatpak/exports/bin/org.libretro.RetroArch"
 CORE = CORES + "/impartialkid_libretro.so"
+INFO = CORES + "/impartialkid_libretro.info"
 SYSTEMS_XML = "ES-DE/custom_systems/es_systems.xml"
 STATE = ".local/state/impartialkid-setup"
 FIRMWARE = {
@@ -114,6 +116,7 @@ def make_candidate(tmp, *, core=CORE_BYTES, manifest_core=None, manifest_edit=No
         "docs/channel-f-ntsc.md": b"notes\n",
         "docs/es-de-channelf.xml": TEMPLATE_PATH.read_bytes(),
         "docs/steam-deck.md": b"guide\n",
+        "lib/impartialkid_libretro.info": INFO_PATH.read_bytes(),
         "lib/impartialkid_libretro.so": core,
         "tools/setup-steam-deck.py": TOOL_PATH.read_bytes(),
     }
@@ -312,6 +315,8 @@ class InstallTests(Sandbox):
         core = self.home / CORE
         self.assertEqual(sha256(core.read_bytes()), sha256(CORE_BYTES))
         self.assertEqual(stat.S_IMODE(core.stat().st_mode), 0o644)
+        info = self.home / CORES / "impartialkid_libretro.info"
+        self.assertEqual(info.read_bytes(), INFO_PATH.read_bytes())
         systems = ET.parse(self.home / SYSTEMS_XML).getroot().findall("system")
         self.assertEqual([system.findtext("name") for system in systems], ["channelf"])
         for expected in (str(core), sha256(CORE_BYTES), str(self.home / SYSTEMS_XML),
@@ -411,7 +416,7 @@ class CandidateRefusalTests(RefusalSandbox):
             ("manifest text", "cannot be decoded", {"manifest_bytes": b"{"}),
             ("manifest encoding", "cannot be decoded", {"manifest_bytes": b"\xff"}),
             ("manifest nesting", "cannot be decoded", {"manifest_bytes": b"[" * 60000}),
-            ("extra member", "more than 8 members",
+            ("extra member", "more than 9 members",
              {"extra_members": [(member + "extra", b"")]}),
             ("unexpected member", "unexpected archive member",
              {"replace_members": {"LICENSE": None, "other": b""}}),
@@ -803,7 +808,7 @@ class EntryTests(Sandbox):
                 saved = backups(output)["es_systems.xml"]
                 self.assertEqual(saved.read_bytes(), original)
                 self.assertTrue(str(saved).startswith(str(home / STATE)))
-                self.assert_only_changed(before, snapshot(home), CORE, SYSTEMS_XML)
+                self.assert_only_changed(before, snapshot(home), CORE, INFO, SYSTEMS_XML)
                 self.assertEqual(stat.S_IMODE((home / SYSTEMS_XML).stat().st_mode), 0o644)
 
     def test_missing_systems_file_is_created_from_the_template(self):
@@ -833,6 +838,7 @@ class EntryTests(Sandbox):
     def test_repeat_run_creates_no_state_on_a_prepared_tree(self):
         home = make_home(tempfile.mkdtemp(dir=self.tmp), core=CORE_BYTES,
                          systems=TEMPLATE_ENTRY)
+        put(home, INFO, INFO_PATH.read_bytes())
         code, output = self.run_with(home)
         self.assertEqual(code, 0, output)
         self.assertIn("already installed", output.lower())
@@ -844,13 +850,16 @@ class EntryTests(Sandbox):
             template_system.replace("\n    <", "\n          <")
             .replace("<system>", "<system>\n<!-- note -->")).encode().strip(b"\n") + b"\n")
         home = make_home(tempfile.mkdtemp(dir=self.tmp), core=CORE_BYTES, systems=reformatted)
+        put(home, INFO, INFO_PATH.read_bytes())
         before = snapshot(home)
         mtime = (home / SYSTEMS_XML).stat().st_mtime_ns
         code, output = self.run_with(home)
         self.assertEqual(code, 0, output)
         self.assertEqual((home / SYSTEMS_XML).read_bytes(), reformatted)
         self.assertEqual((home / SYSTEMS_XML).stat().st_mtime_ns, mtime)
-        self.assertEqual(snapshot(home), before)
+        after = snapshot(home)
+        self.assertEqual(set(after) - set(before), set())
+        self.assertEqual({key: after[key] for key in before}, before)
         self.assertIn("already installed", output.lower())
 
     def test_same_core_without_entry_writes_only_the_systems_file(self):
@@ -860,7 +869,7 @@ class EntryTests(Sandbox):
         code, output = self.run_with(home)
         self.assertEqual(code, 0, output)
         self.assertEqual((home / CORE).stat().st_mtime_ns, mtime)
-        self.assert_only_changed(before, snapshot(home), SYSTEMS_XML)
+        self.assert_only_changed(before, snapshot(home), INFO, SYSTEMS_XML)
         self.assertEqual(set(backups(output)), {"es_systems.xml"})
 
     def refused_unchanged(self, home, expected, *extra):
@@ -885,7 +894,7 @@ class EntryTests(Sandbox):
         self.assertEqual(saved["impartialkid_libretro.so"].read_bytes(), OLD_CORE)
         self.assertEqual(saved["es_systems.xml"].read_bytes(), systems_file(MAME))
         self.assert_template_entry(home)
-        self.assert_only_changed(before, snapshot(home), CORE, SYSTEMS_XML)
+        self.assert_only_changed(before, snapshot(home), CORE, INFO, SYSTEMS_XML)
 
     def test_rc1_tree_is_upgraded_and_rolled_back(self):
         """rc.1 left an older core and an ES-DE file equal to the template."""
@@ -904,8 +913,10 @@ class EntryTests(Sandbox):
         self.assertEqual(code, 0, output)
         self.assertIn("already installed", output.lower())
         self.assertEqual(backups(output), {})
-        # The documented rollback: copy the backup onto the installed core.
+        # The documented rollback: copy the backup onto the installed core and
+        # drop the core-info file that only the new release installs.
         shutil.copyfile(saved["impartialkid_libretro.so"], home / CORE)
+        (home / INFO).unlink()
         self.assertEqual(snapshot(home), before)
 
     def test_different_or_edited_entry_needs_replace_and_is_backed_up(self):
@@ -928,7 +939,7 @@ class EntryTests(Sandbox):
                 self.assertNotIn("impartialkid_libretro.so", backups(output))
                 self.assertEqual(without_channelf((home / SYSTEMS_XML).read_bytes()),
                                  without_channelf(original))
-                self.assert_only_changed(before, snapshot(home), SYSTEMS_XML)
+                self.assert_only_changed(before, snapshot(home), INFO, SYSTEMS_XML)
 
     def test_replace_over_identical_content_writes_nothing(self):
         home = make_home(tempfile.mkdtemp(dir=self.tmp), core=CORE_BYTES,
@@ -980,9 +991,9 @@ class EntryTests(Sandbox):
         self.assertEqual(self.run_with(home, "--replace")[0], 0)
         after = snapshot(home)
         for key, value in before.items():
-            if key not in (CORE, SYSTEMS_XML):
+            if key not in (CORE, INFO, SYSTEMS_XML):
                 self.assertEqual(after.get(key), value, key)
-        self.assertEqual(set(after) - set(before), set())
+        self.assertEqual(set(after) - set(before), {INFO})
 
 
 def clean_home(tmp):
@@ -1557,9 +1568,9 @@ def checker_literals():
 
 
 class PackagingTests(Sandbox):
-    def test_every_member_list_names_the_same_eight(self):
+    def test_every_member_list_names_the_same_nine(self):
         wanted = set(tool.ARCHIVE_MEMBERS)
-        self.assertEqual(len(wanted), 8)
+        self.assertEqual(len(wanted), 9)
         built = cmake_members()
         self.assertTrue(built, "no linux-candidate installs found")
         self.assertEqual(built | {"manifest.json"}, wanted)

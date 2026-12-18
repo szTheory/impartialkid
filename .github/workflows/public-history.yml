@@ -186,6 +186,7 @@ jobs:
           docs/channel-f-ntsc.md
           docs/es-de-channelf.xml
           docs/steam-deck.md
+          lib/impartialkid_libretro.info
           lib/impartialkid_libretro.so
           tools/setup-steam-deck.py'
           actual_payload="$(find "$root" -type f -printf '%P\n' | LC_ALL=C sort)"
@@ -270,6 +271,7 @@ jobs:
             "$root_name/docs/channel-f-ntsc.md" \
             "$root_name/docs/es-de-channelf.xml" \
             "$root_name/docs/steam-deck.md" \
+            "$root_name/lib/impartialkid_libretro.info" \
             "$root_name/lib/impartialkid_libretro.so" \
             "$root_name/manifest.json" \
             "$root_name/tools/setup-steam-deck.py" > "$archive_members"
