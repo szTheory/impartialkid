@@ -99,38 +99,52 @@ ABI checks. The verifier job already ran those on the same bytes.
 
 ## Retained owner-local boot and input checks
 
-`tools/check-retail-boot.py` checks a three-title replay set against a pinned
-core, not the full admitted set. The identities are the sizes and CRC-32 values
-in the standard cart table of the generated
-`src/host/libretro/channel_f_catalog.h`: Videocart 1 (2048 bytes, `ff4768b0`),
-Video Whizball (3072 bytes, `65fdfe49`) and Pro Football (4096 bytes,
-`a1ae99be`). The firmware pair must also match its public CRC-32 values.
+`catalog/replay-batch-1.json` is the batch source for `tools/check-retail-boot.py`.
+It checks a four-title replay set against a pinned core, not the full admitted
+set. The identities are the sizes and CRC-32 values in the standard cart table
+of the generated `src/host/libretro/channel_f_catalog.h`: Videocart 1 (2048
+bytes, `ff4768b0`), Videocart 2 (2048 bytes, `1570934b`), Video Whizball (3072
+bytes, `65fdfe49`) and Pro Football (4096 bytes, `a1ae99be`). The firmware pair
+must also match its public CRC-32 values.
 
 Lay out the local media directory with `system/` holding `sl31253.rom` and
-`sl31254.rom`, and `carts/` holding `videocart-1.bin`, `video-whizball.bin` and
-`pro-football.bin`. Keep it under `.local/`. The core SHA-256 is a required
-argument with no default.
+`sl31254.rom`, and `carts/` holding `videocart-1.bin`, `videocart-2.bin`,
+`video-whizball.bin` and `pro-football.bin`. Keep it under `.local/`. The core
+SHA-256 is a required argument with no default.
 
     python3 -B tools/check-retail-boot.py --core FILE --sha256 DIGEST \
-      [--media DIR] [--title all|NAME] [--report DIR] [--frames N] [--observe]
+      [--batch MANIFEST] [--catalog CATALOG] [--media DIR] [--title all|KEY] \
+      [--report DIR] [--frames N] [--observe]
 
-`--title` picks one cartridge, `--frames` sets the frame count (1 to 600),
-`--report` picks the report directory and `--observe` records measurements
-without asserting the bounds. Reports go under `.local/retail-boot/retail-checks/`
-and hold measurements only, never media bytes or pictures. The script loads the
-Linux x86-64 core natively, so run it on a Linux x86-64 host or in a Linux
-container, not on macOS.
+`--batch` reads `catalog/replay-batch-1.json` and writes one `report-<key>.json`
+per title plus `report-summary.json`. A calibrated row asserts its bounds and may
+print `pass`. A structural row is an observation: it prints `structural-only`
+and is counted separately, never as a pass. `--title` filters one row.
+`--observe` records measurements without asserting the bounds. `--frames` is
+single-title observe-only and cannot be combined with `--batch`, because the
+manifest owns the frame budget. `--report` picks the report directory. Reports
+go under `.local/retail-boot/retail-checks/` and hold measurements only, never
+media bytes or pictures. The script loads the Linux x86-64 core natively, so run
+it on a Linux x86-64 host or in a Linux container, not on macOS.
 
-Video Whizball's first cartridge fetch and first mixed frame limits come from
+Videocart 2's first cartridge fetch and first mixed frame limits come from a
+local `--observe` calibration on the pinned core; the manifest records the core
+SHA-256, date, route and observed values. Video Whizball's limits come from
 recorded qualification evidence. Videocart 1 and Pro Football use boot limits
-calibrated on the pinned core with `--observe`. Videocart 1 also requires a frame
-change within 60 frames of the panel Start press. All three cases check that the
+calibrated on the pinned core. Videocart 1 and Videocart 2 also require a frame
+change within 60 frames of the panel Start press. Every case checks that the
 requested frames complete and the two cold launches match.
 
 The check copies the pinned core into a private directory under `.local/`,
 confirms the copy hashes to the pin and loads that copy, so the bytes that were
-pinned are the bytes that run. Video Whizball and Pro Football report
+pinned are the bytes that run. Rows without an asserted input response report
 `input: not asserted` on a boot pass.
+
+Owner replay is a separate, human-gated step. Record each run in
+`catalog/owner-batch-1.json` with the build digest, a generic host route, an ISO
+date, the result, the checkpoint flag and a short observation. Only a run whose
+result is `verified` counts as owner-verified; a boot-checked row is never
+playable.
 
 Public CI runs these scripts only against generated media and a generated
 identity table. A pass there does not show that the owner's cartridges boot.

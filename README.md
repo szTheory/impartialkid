@@ -22,8 +22,13 @@ say what was checked for this build and where.
 
 Admission is an identity match. Boot-checked is a bounded harness observation.
 Owner-verified is a named checkpoint on a named build, host route and date. Only
-an owner-verified row is playable. The generated replay-evidence region below
-records the four-title replay set and the separate counts.
+an owner-verified row is playable.
+
+The counts are published as three separate claims. The catalog admits 35
+standard ROM-only identities. The batch harness boot-checks 4 titles in batch 1.
+The owner-verified count comes from the generated region below and starts at
+zero while batch 1 is pending. The region records the four-title replay set; the
+[media policy](docs/channel-f-ntsc.md#replay-evidence) carries the same table.
 
 <!-- BEGIN GENERATED: channel-f-replay-evidence -->
 Admitted: 35 standard ROM-only identities.

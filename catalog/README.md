@@ -38,6 +38,20 @@ identities only; it says nothing about playability. Owner-verified titles are
 recorded in release notes with a build digest, host route, date and named
 checkpoint. No blended "N games supported" total appears anywhere.
 
+## Replay batches
+
+`replay-batch-1.json` is the committed batch manifest. It holds each title's
+catalog identity, expected size and CRC-32, bounds status, calibration
+provenance, named checkpoint and categories. `owner-batch-1.json` holds the
+owner runs: a build digest, a generic host route, an ISO date, the result, the
+checkpoint flag and a short observation.
+
+A calibrated row asserts its bounds and may pass. A structural row is an
+observation labelled `structural-only` and is never a pass. Only an owner run
+whose result is `verified` is playable. The generated replay-evidence region in
+`docs/channel-f-ntsc.md` and `README.md` publishes admitted, boot-checked and
+owner-verified separately, with no blended total.
+
 ## Regeneration
 
 Edit the JSON, never the generated header. The generator is the only writer of

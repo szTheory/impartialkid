@@ -11,6 +11,12 @@ neither. The core admits 35 standard ROM-only identities by exact file size and
 CRC-32; the [Channel F NTSC media policy](channel-f-ntsc.md) lists the identity
 table. Other cartridges are refused.
 
+Compatibility is published as three separate claims: admitted identities,
+boot-checked titles and owner-verified titles. Only an owner-verified title is
+playable. The generated `channel-f-replay-evidence` region in the
+[replay evidence](channel-f-ntsc.md#replay-evidence) table records the separate
+counts and the four-title replay set.
+
 Each release provides an archive and a `SHA256SUMS` file. The archive holds the
 libretro core, license notices, this documentation, an ES-DE template, the
 setup tool and a provenance manifest.
