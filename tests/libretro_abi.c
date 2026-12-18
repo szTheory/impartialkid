@@ -1402,6 +1402,7 @@ static int check_input_response(core_api *api, const uint8_t *image)
     uint64_t diagnostic_sum = 0u;
     unsigned logs;
     unsigned run;
+    size_t sample;
     int initialized = 0;
     int ok = 0;
 
@@ -1506,6 +1507,13 @@ static int check_input_response(core_api *api, const uint8_t *image)
         strstr(frontend.last_log, "guest stopped") == NULL) {
         (void)fail("latency contract stopped guest did not present one video and one 801-sample batch");
         goto cleanup;
+    }
+    /* The stopped batch must be silence, not merely the right length. */
+    for (sample = 0u; sample < frontend.audio_frames * 2u; ++sample) {
+        if (frontend.stereo[sample] != 0) {
+            (void)fail("latency contract stopped guest audio was not silent");
+            goto cleanup;
+        }
     }
     ok = 1;
 cleanup:
