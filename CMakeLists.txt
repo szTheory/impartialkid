@@ -446,6 +446,11 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/channel_f_catalog_drift.py)
     set_tests_properties(channel_f_catalog_drift PROPERTIES TIMEOUT 120)
 
+    add_test(NAME replay_batch
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/replay_batch.py)
+    set_tests_properties(replay_batch PROPERTIES TIMEOUT 120)
+
     set(IK_REQUIRED_TESTS
         channel_f_f8 channel_f_devices f8_reset_cart diagnostic_devices diagnostic_replay
         machine_rule_negative_control libretro_abi channel_f_no_content
@@ -454,7 +459,7 @@ if(BUILD_TESTING)
         state_fuzz state_negative_control
         latency_contract latency_negative_control
         channel_f_catalog channel_f_catalog_drift catalog_negative_control
-        catalog_load_path)
+        catalog_load_path replay_batch)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         list(APPEND IK_REQUIRED_TESTS
             libfuturo_source libfuturo_relocated libfuturo_content_contract)
