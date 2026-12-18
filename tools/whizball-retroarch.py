@@ -20,7 +20,7 @@ def check_inputs(candidate, expected, media):
             raise ValueError(f"Size or CRC mismatch for {source.name}")
 
 
-def profile(directory, firmware):
+def profile(directory, firmware, overrides=None):
     directory.mkdir()
     paths = {
         "system_directory": "system",
@@ -72,6 +72,10 @@ def profile(directory, firmware):
         "input_toggle_fast_forward": "nul",
         "input_hold_fast_forward": "nul",
     }
+    # Callers may layer session settings (rewind, run-ahead, hotkey bindings) on
+    # top of the isolated defaults. Path keys stay owned by this function.
+    if overrides is not None:
+        settings.update(overrides)
     config = directory / "retroarch.cfg"
     config.write_text("".join(f'{key} = "{value}"\n' for key, value in settings.items()))
     env = dict(os.environ, HOME=str(directory), XDG_CONFIG_HOME=str(directory / "config"),
@@ -131,10 +135,10 @@ def screen_kind(image):
     return {4: "game", 5: "score"}.get(green)
 
 
-def wait_screen(process, expected, capture):
+def wait_screen(process, expected, capture, deadline=15):
     from PIL import ImageGrab
 
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + deadline
     last_frame = None
     previous_match = None
     window, bounds = None, None
