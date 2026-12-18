@@ -61,15 +61,17 @@ static int build_state_program(guest_program *program)
     return emit(program, 0x29u) && emit(program, 0x00u) && emit(program, 0x00u);
 }
 
-static int create_original_machine(const uint8_t *program, size_t size,
-                                   ik_machine **out_machine)
+static int create_original_machine_spans(const uint8_t *program, size_t size,
+                                         const uint8_t *cart, size_t cart_size,
+                                         ik_machine **out_machine)
 {
     uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
     uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
     ik_channel_f_media media;
     ik_status status;
 
-    if (out_machine == NULL || program == NULL || size > sizeof(psu1)) {
+    if (out_machine == NULL || program == NULL || size > sizeof(psu1) ||
+        (cart_size != 0u && cart == NULL)) {
         return fail("invalid generated program extent");
     }
     memset(psu1, 0, sizeof(psu1));
@@ -79,8 +81,8 @@ static int create_original_machine(const uint8_t *program, size_t size,
     media.psu1.size = sizeof(psu1);
     media.psu2.data = psu2;
     media.psu2.size = sizeof(psu2);
-    media.cart.data = NULL;
-    media.cart.size = 0u;
+    media.cart.data = cart;
+    media.cart.size = cart_size;
 
     status = ik_machine_create(out_machine, (ik_allocator){0});
     if (status == IK_STATUS_OK) {
@@ -95,6 +97,12 @@ static int create_original_machine(const uint8_t *program, size_t size,
         return fail("original-profile state fixture setup failed");
     }
     return 1;
+}
+
+static int create_original_machine(const uint8_t *program, size_t size,
+                                   ik_machine **out_machine)
+{
+    return create_original_machine_spans(program, size, NULL, 0u, out_machine);
 }
 
 static int create_diagnostic_machine(const uint8_t *program, size_t size,
@@ -616,6 +624,328 @@ done:
     return ok;
 }
 
+/* ---- refusal matrix, independent oracle and latch round trips -------- */
+
+/* Wire offsets from the format contract. These are the test's independent
+ * oracle: they are literals here and are never read from production code. */
+#define STATE_OFF_VERSION 8u
+#define STATE_OFF_HEADER_SIZE 10u
+#define STATE_OFF_TOTAL_SIZE 12u
+#define STATE_OFF_BEHAVIOUR 16u
+#define STATE_OFF_PROFILE 20u
+#define STATE_OFF_CART_SIZE 24u
+#define STATE_OFF_MEDIA_CRC 28u
+#define STATE_OFF_STATE_CRC 40u
+#define STATE_OFF_RESERVED_FIRST 21u
+#define STATE_OFF_RESERVED_SECOND 44u
+#define STATE_PAYLOAD_OFF_W 65u
+#define STATE_PAYLOAD_OFF_ISAR 66u
+#define STATE_PAYLOAD_OFF_INPUT 145u
+#define STATE_PAYLOAD_OFF_PANEL 146u
+#define STATE_PAYLOAD_OFF_VRAM 150u
+#define STATE_PAYLOAD_OFF_X_LATCH 8342u
+#define STATE_PAYLOAD_OFF_Y_LATCH 8343u
+#define STATE_PAYLOAD_OFF_COLOR_LATCH 8344u
+#define STATE_PAYLOAD_OFF_TONE_ENABLED 8345u
+#define STATE_PAYLOAD_OFF_TONE_SELECTOR 8346u
+#define STATE_PAYLOAD_OFF_TONE_PHASE 8347u
+#define STATE_PAYLOAD_OFF_ENVELOPE 8349u
+#define STATE_PAYLOAD_OFF_FRAME_PHASE 8357u
+#define STATE_PAYLOAD_OFF_FRAME_CYCLES 8365u
+#define STATE_PAYLOAD_OFF_CLOCK_PHASE 8373u
+#define STATE_PAYLOAD_OFF_FRAME_REMAINDER 8381u
+#define STATE_PAYLOAD_OFF_WAVE_PHASE 8389u
+#define STATE_PAYLOAD_OFF_AUDIO_COUNT 32966u
+#define STATE_PAYLOAD_OFF_PENDING_COUNT 34570u
+#define STATE_PAYLOAD_OFF_HAS_FRAME 36174u
+#define STATE_PAYLOAD_OFF_FAULT 36175u
+#define STATE_ORIGINAL_CLOCK_DENOMINATOR 3579545u
+#define STATE_DIAGNOSTIC_CLOCK_DENOMINATOR 2000000u
+#define STATE_DIAGNOSTIC_REMAINDER_BOUND 60000u
+#define STATE_RANGE_CORRUPT_ROWS 27u
+
+static const uint8_t test_cart_program[] = {0x20u, 0x7fu, 0x90u, 0xffu};
+
+static int fail_label(const char *message, const char *label)
+{
+    fprintf(stderr, "ASSERT_FAIL: %s (%s)\n", message, label);
+    return 0;
+}
+
+static void put_le(uint8_t *out, uint64_t value, size_t bytes)
+{
+    size_t index;
+
+    for (index = 0u; index < bytes; ++index) {
+        out[index] = (uint8_t)(value >> (8u * index));
+    }
+}
+
+static int create_fixture_machine(int profile, int with_cart,
+                                  ik_machine **out_machine)
+{
+    guest_program program;
+
+    if (!build_state_program(&program)) {
+        return fail("state fixture program could not be assembled");
+    }
+    if (profile == IK_TEST_PROFILE_DIAGNOSTIC) {
+        return create_diagnostic_machine(program.bytes, program.size,
+                                         out_machine);
+    }
+    return create_original_machine_spans(
+        program.bytes, program.size, with_cart ? test_cart_program : NULL,
+        with_cart ? sizeof(test_cart_program) : 0u, out_machine);
+}
+
+static int make_running_fixture(int profile, int with_cart,
+                                uint8_t state[IK_MACHINE_STATE_SIZE],
+                                ik_machine **out_machine)
+{
+    ik_machine *machine = NULL;
+    ik_run_result result;
+
+    if (!create_fixture_machine(profile, with_cart, &machine)) {
+        return 0;
+    }
+    if (!set_profile_input(profile, machine, 0x08u) ||
+        ik_machine_run(machine, 1500u, &result) != IK_STATUS_OK ||
+        ik_machine_state_save(machine, state, IK_MACHINE_STATE_SIZE) !=
+            IK_STATUS_OK) {
+        ik_machine_destroy(machine);
+        return fail("could not build a running state fixture");
+    }
+    *out_machine = machine;
+    return 1;
+}
+
+/* Every refusal case proves the whole serialized machine is unchanged: a save
+ * taken before the refused load must equal a save taken after it. */
+static int expect_refused(ik_machine *machine, const void *buffer, size_t size,
+                          ik_status expected, const char *label)
+{
+    uint8_t before[IK_MACHINE_STATE_SIZE];
+    uint8_t after[IK_MACHINE_STATE_SIZE];
+    ik_status status;
+
+    if (ik_machine_state_save(machine, before, sizeof(before)) != IK_STATUS_OK) {
+        return fail_label("could not save before a refusal", label);
+    }
+    status = ik_machine_state_load(machine, buffer, size);
+    if (status != expected) {
+        fprintf(stderr,
+                "ASSERT_FAIL: refusal status %s, expected %s (%s)\n",
+                ik_status_name(status), ik_status_name(expected), label);
+        return 0;
+    }
+    if (ik_machine_state_save(machine, after, sizeof(after)) != IK_STATUS_OK ||
+        memcmp(before, after, sizeof(before)) != 0) {
+        return fail_label("a refused load changed the machine", label);
+    }
+    return 1;
+}
+
+static int test_refusal_size_and_arguments(void)
+{
+    static const size_t sizes[] = {0u, 1u, 63u, 64u, 65u, 36175u, 36177u};
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    ik_machine *machine = NULL;
+    size_t index;
+    int ok = 0;
+
+    if (!make_running_fixture(IK_TEST_PROFILE_ORIGINAL, 1, state, &machine)) {
+        (void)fail("could not build the size-refusal fixture");
+        goto done;
+    }
+    for (index = 0u; index < sizeof(sizes) / sizeof(sizes[0]); ++index) {
+        char label[32];
+        (void)snprintf(label, sizeof(label), "size %u", (unsigned)sizes[index]);
+        if (!expect_refused(machine, state, sizes[index],
+                            IK_STATUS_INVALID_ARGUMENT, label)) {
+            goto done;
+        }
+    }
+    if (!expect_refused(machine, NULL, IK_MACHINE_STATE_SIZE,
+                        IK_STATUS_INVALID_ARGUMENT, "null data")) {
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
+static int test_refusal_format(void)
+{
+    static const struct {
+        size_t offset;
+        uint64_t value;
+        size_t bytes;
+        const char *label;
+    } cases[] = {
+        {0u, 0u, 1u, "wrong magic"},
+        {STATE_OFF_HEADER_SIZE, 63u, 2u, "header size 63"},
+        {STATE_OFF_VERSION, 0u, 2u, "older format version"},
+        {STATE_OFF_VERSION, 2u, 2u, "newer format version"},
+        {STATE_OFF_TOTAL_SIZE, 36175u, 4u, "total size one short"},
+        {STATE_OFF_TOTAL_SIZE, 36177u, 4u, "total size one long"},
+        {STATE_OFF_RESERVED_FIRST, 1u, 1u, "first reserved range"},
+        {STATE_OFF_RESERVED_SECOND, 1u, 1u, "second reserved range"}
+    };
+    uint8_t valid[IK_MACHINE_STATE_SIZE];
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    ik_machine *machine = NULL;
+    size_t index;
+    int ok = 0;
+
+    if (!make_running_fixture(IK_TEST_PROFILE_ORIGINAL, 1, valid, &machine)) {
+        (void)fail("could not build the format-refusal fixture");
+        goto done;
+    }
+    for (index = 0u; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        memcpy(state, valid, sizeof(state));
+        if (cases[index].offset == 0u) {
+            state[0] ^= 0x01u;
+        } else {
+            put_le(state + cases[index].offset, cases[index].value,
+                   cases[index].bytes);
+        }
+        if (!expect_refused(machine, state, sizeof(state),
+                            IK_STATUS_STATE_FORMAT, cases[index].label)) {
+            goto done;
+        }
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
+static int test_refusal_media(void)
+{
+    uint8_t valid[IK_MACHINE_STATE_SIZE];
+    uint8_t diagnostic_state[IK_MACHINE_STATE_SIZE];
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    ik_machine *machine = NULL;
+    ik_machine *diagnostic_machine = NULL;
+    ik_machine *diagnostic_fixture = NULL;
+    size_t index;
+    int ok = 0;
+
+    if (!make_running_fixture(IK_TEST_PROFILE_ORIGINAL, 1, valid, &machine) ||
+        !make_running_fixture(IK_TEST_PROFILE_DIAGNOSTIC, 0, diagnostic_state,
+                              &diagnostic_fixture)) {
+        (void)fail("could not build the media-refusal fixtures");
+        goto done;
+    }
+    if (!create_fixture_machine(IK_TEST_PROFILE_DIAGNOSTIC, 0,
+                                &diagnostic_machine)) {
+        goto done;
+    }
+
+    memcpy(state, valid, sizeof(state));
+    state[STATE_OFF_PROFILE] = 0u;
+    if (!expect_refused(machine, state, sizeof(state), IK_STATUS_STATE_MEDIA,
+                        "profile byte flipped")) {
+        goto done;
+    }
+    memcpy(state, valid, sizeof(state));
+    put_le(state + STATE_OFF_CART_SIZE,
+           (uint64_t)(sizeof(test_cart_program) + 1u), 4u);
+    if (!expect_refused(machine, state, sizeof(state), IK_STATUS_STATE_MEDIA,
+                        "cart size incremented")) {
+        goto done;
+    }
+    for (index = 0u; index < 3u; ++index) {
+        memcpy(state, valid, sizeof(state));
+        state[STATE_OFF_MEDIA_CRC + index * 4u] ^= 0x01u;
+        if (!expect_refused(machine, state, sizeof(state),
+                            IK_STATUS_STATE_MEDIA, "media CRC word flipped")) {
+            goto done;
+        }
+    }
+    if (!expect_refused(diagnostic_machine, valid, sizeof(valid),
+                        IK_STATUS_STATE_MEDIA,
+                        "original state into a diagnostic machine")) {
+        goto done;
+    }
+    if (!expect_refused(machine, diagnostic_state, sizeof(diagnostic_state),
+                        IK_STATUS_STATE_MEDIA,
+                        "diagnostic state into an original machine")) {
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    ik_machine_destroy(diagnostic_machine);
+    ik_machine_destroy(diagnostic_fixture);
+    return ok;
+}
+
+static int test_refusal_corruption(void)
+{
+    uint8_t valid[IK_MACHINE_STATE_SIZE];
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    ik_machine *machine = NULL;
+    int ok = 0;
+
+    if (!make_running_fixture(IK_TEST_PROFILE_ORIGINAL, 1, valid, &machine)) {
+        (void)fail("could not build the corruption-refusal fixture");
+        goto done;
+    }
+    memcpy(state, valid, sizeof(state));
+    state[100] ^= 0x01u;
+    if (!expect_refused(machine, state, sizeof(state),
+                        IK_STATUS_STATE_CORRUPT, "payload flip without a CRC update")) {
+        goto done;
+    }
+    memcpy(state, valid, sizeof(state));
+    state[STATE_OFF_STATE_CRC] ^= 0x01u;
+    if (!expect_refused(machine, state, sizeof(state),
+                        IK_STATUS_STATE_CORRUPT, "state CRC field flipped")) {
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
+static int test_refusal_truncation(void)
+{
+    static const size_t sizes[] = {
+        0u, 1u, 63u, 64u, 65u, 66u, 67u, 131u, 139u, 145u, 150u, 8342u,
+        8390u, 32966u, 34570u, 36174u, 36175u
+    };
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    ik_machine *machine = NULL;
+    size_t index;
+    int ok = 0;
+
+    if (!make_running_fixture(IK_TEST_PROFILE_ORIGINAL, 1, state, &machine)) {
+        (void)fail("could not build the truncation-refusal fixture");
+        goto done;
+    }
+    for (index = 0u; index < sizeof(sizes) / sizeof(sizes[0]); ++index) {
+        char label[32];
+        (void)snprintf(label, sizeof(label), "truncated at %u",
+                       (unsigned)sizes[index]);
+        if (!expect_refused(machine, state, sizes[index],
+                            IK_STATUS_INVALID_ARGUMENT, label)) {
+            goto done;
+        }
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
 static int both_profiles(int (*test_fn)(int))
 {
     return test_fn(IK_TEST_PROFILE_DIAGNOSTIC) &&
@@ -633,7 +963,7 @@ int main(void)
     int failed = 0;
 
     puts("TAP version 13");
-    puts("1..8");
+    puts("1..13");
     if (both_profiles(test_mid_run_equality)) {
         puts("ok 1 - a mid-run state continues byte for byte on both profiles, fresh and used");
     } else {
@@ -685,6 +1015,36 @@ int main(void)
         puts("ok 8 - the append-only state statuses have distinct names");
     } else {
         puts("not ok 8 - the append-only state statuses have distinct names");
+        failed = 1;
+    }
+    if (test_refusal_size_and_arguments()) {
+        puts("ok 9 - empty, short and long states and a null buffer are refused as invalid arguments");
+    } else {
+        puts("not ok 9 - empty, short and long states and a null buffer are refused as invalid arguments");
+        failed = 1;
+    }
+    if (test_refusal_format()) {
+        puts("ok 10 - wrong magic, versions, sizes and reserved bytes are refused as state format");
+    } else {
+        puts("not ok 10 - wrong magic, versions, sizes and reserved bytes are refused as state format");
+        failed = 1;
+    }
+    if (test_refusal_media()) {
+        puts("ok 11 - a wrong profile, cart size, media CRC or crossing profile is refused as state media");
+    } else {
+        puts("not ok 11 - a wrong profile, cart size, media CRC or crossing profile is refused as state media");
+        failed = 1;
+    }
+    if (test_refusal_corruption()) {
+        puts("ok 12 - a flipped payload or CRC field is refused as state corrupt");
+    } else {
+        puts("not ok 12 - a flipped payload or CRC field is refused as state corrupt");
+        failed = 1;
+    }
+    if (test_refusal_truncation()) {
+        puts("ok 13 - a state truncated at any section boundary is refused as an invalid argument");
+    } else {
+        puts("not ok 13 - a state truncated at any section boundary is refused as an invalid argument");
         failed = 1;
     }
     return failed ? EXIT_FAILURE : EXIT_SUCCESS;
