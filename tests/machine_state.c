@@ -681,6 +681,29 @@ static void put_le(uint8_t *out, uint64_t value, size_t bytes)
     }
 }
 
+static uint32_t test_crc32(const uint8_t *data, size_t size)
+{
+    uint32_t crc = UINT32_C(0xffffffff);
+    size_t index;
+    unsigned bit;
+
+    for (index = 0u; index < size; ++index) {
+        crc ^= data[index];
+        for (bit = 0u; bit < 8u; ++bit) {
+            crc = (crc >> 1u) ^
+                  (UINT32_C(0xedb88320) & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+static void rewrite_state_crc(uint8_t state[IK_MACHINE_STATE_SIZE])
+{
+    memset(state + STATE_OFF_STATE_CRC, 0, 4u);
+    put_le(state + STATE_OFF_STATE_CRC,
+           (uint64_t)test_crc32(state, IK_MACHINE_STATE_SIZE), 4u);
+}
+
 static int create_fixture_machine(int profile, int with_cart,
                                   ik_machine **out_machine)
 {
@@ -946,6 +969,143 @@ done:
     return ok;
 }
 
+typedef struct range_row {
+    size_t offset;
+    uint64_t value;
+    size_t bytes;
+    const char *label;
+} range_row;
+
+static int apply_range_rows(ik_machine *machine,
+                            const uint8_t valid[IK_MACHINE_STATE_SIZE],
+                            const range_row *rows, size_t count,
+                            size_t *exercised)
+{
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    size_t index;
+
+    for (index = 0u; index < count; ++index) {
+        memcpy(state, valid, sizeof(state));
+        put_le(state + rows[index].offset, rows[index].value,
+               rows[index].bytes);
+        rewrite_state_crc(state);
+        if (!expect_refused(machine, state, sizeof(state),
+                            IK_STATUS_STATE_CORRUPT, rows[index].label)) {
+            return 0;
+        }
+        ++*exercised;
+    }
+    return 1;
+}
+
+static int test_range_matrix(void)
+{
+    static const range_row original_rows[] = {
+        {STATE_PAYLOAD_OFF_W, 0x20u, 1u, "w above 0x1f"},
+        {STATE_PAYLOAD_OFF_ISAR, 0x40u, 1u, "isar above 0x3f"},
+        {STATE_PAYLOAD_OFF_INPUT, 0x40u, 1u, "input above 0x3f"},
+        {STATE_PAYLOAD_OFF_PANEL, 0x10u, 1u, "panel above 0x0f"},
+        {STATE_PAYLOAD_OFF_VRAM, 0x04u, 1u, "vram above 3"},
+        {STATE_PAYLOAD_OFF_X_LATCH, 0x80u, 1u, "x_latch above 0x7f"},
+        {STATE_PAYLOAD_OFF_Y_LATCH, 0x40u, 1u, "y_latch above 0x3f"},
+        {STATE_PAYLOAD_OFF_COLOR_LATCH, 0x04u, 1u, "color_latch above 3"},
+        {STATE_PAYLOAD_OFF_TONE_ENABLED, 0x02u, 1u, "tone_enabled above 1"},
+        {STATE_PAYLOAD_OFF_TONE_SELECTOR, 0x04u, 1u, "tone_selector above 3"},
+        {STATE_PAYLOAD_OFF_TONE_PHASE, 14560u, 2u, "tone phase at the period"},
+        {STATE_PAYLOAD_OFF_ENVELOPE, 89490u, 8u, "envelope above its bound"},
+        {STATE_PAYLOAD_OFF_FRAME_PHASE, 100100u, 8u, "frame phase at its bound"},
+        {STATE_PAYLOAD_OFF_FRAME_CYCLES, 29568u, 8u, "frame cycles at its bound"},
+        {STATE_PAYLOAD_OFF_CLOCK_PHASE, STATE_ORIGINAL_CLOCK_DENOMINATOR, 8u,
+         "clock phase at the original denominator"},
+        {STATE_PAYLOAD_OFF_FRAME_REMAINDER, STATE_ORIGINAL_CLOCK_DENOMINATOR,
+         8u, "frame remainder at the original denominator"},
+        {STATE_PAYLOAD_OFF_WAVE_PHASE, 0x80u, 1u, "wave phase above 0x7f"},
+        {STATE_PAYLOAD_OFF_AUDIO_COUNT, 802u, 2u, "audio count above capacity"},
+        {STATE_PAYLOAD_OFF_PENDING_COUNT, 802u, 2u,
+         "pending audio count above capacity"},
+        {STATE_PAYLOAD_OFF_HAS_FRAME, 2u, 1u, "has_completed_frame above 1"},
+        {STATE_PAYLOAD_OFF_FAULT, (uint64_t)IK_STOP_BUDGET, 1u,
+         "budget is not a latching stop"},
+        {STATE_PAYLOAD_OFF_FAULT, (uint64_t)IK_STOP_FRAME, 1u,
+         "frame is not a latching stop"}
+    };
+    static const range_row diagnostic_rows[] = {
+        {STATE_PAYLOAD_OFF_CLOCK_PHASE, STATE_DIAGNOSTIC_CLOCK_DENOMINATOR, 8u,
+         "clock phase at the diagnostic denominator"},
+        {STATE_PAYLOAD_OFF_FRAME_REMAINDER, STATE_DIAGNOSTIC_REMAINDER_BOUND, 8u,
+         "frame remainder at the diagnostic bound"},
+        {STATE_PAYLOAD_OFF_FRAME_REMAINDER, 100000u, 8u,
+         "frame remainder above pending capacity"},
+        {STATE_PAYLOAD_OFF_FRAME_REMAINDER, STATE_DIAGNOSTIC_CLOCK_DENOMINATOR,
+         8u, "frame remainder at the diagnostic denominator"}
+    };
+    uint8_t valid[IK_MACHINE_STATE_SIZE];
+    uint8_t diagnostic_valid[IK_MACHINE_STATE_SIZE];
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    ik_machine *machine = NULL;
+    ik_machine *diagnostic_machine = NULL;
+    size_t exercised = 0u;
+    int ok = 0;
+
+    if (test_crc32((const uint8_t *)"123456789", 9u) !=
+        UINT32_C(0xcbf43926)) {
+        (void)fail("the independent CRC-32 self-check failed");
+        return 0;
+    }
+    if (!make_running_fixture(IK_TEST_PROFILE_ORIGINAL, 0, valid, &machine) ||
+        !make_running_fixture(IK_TEST_PROFILE_DIAGNOSTIC, 0,
+                              diagnostic_valid, &diagnostic_machine)) {
+        (void)fail("could not build the range-matrix fixtures");
+        goto done;
+    }
+    if (!apply_range_rows(machine, valid, original_rows,
+                          sizeof(original_rows) / sizeof(original_rows[0]),
+                          &exercised) ||
+        !apply_range_rows(diagnostic_machine, diagnostic_valid,
+                          diagnostic_rows,
+                          sizeof(diagnostic_rows) / sizeof(diagnostic_rows[0]),
+                          &exercised)) {
+        goto done;
+    }
+
+    /* tone_enabled 0 with tone_selector 1 is inconsistent on the original
+     * profile even though each byte is individually in range. */
+    memcpy(state, valid, sizeof(state));
+    put_le(state + STATE_PAYLOAD_OFF_TONE_ENABLED, 0u, 1u);
+    put_le(state + STATE_PAYLOAD_OFF_TONE_SELECTOR, 1u, 1u);
+    rewrite_state_crc(state);
+    if (!expect_refused(machine, state, sizeof(state),
+                        IK_STATUS_STATE_CORRUPT,
+                        "tone enabled without a selector")) {
+        goto done;
+    }
+    ++exercised;
+    if (exercised != STATE_RANGE_CORRUPT_ROWS) {
+        fprintf(stderr, "ASSERT_FAIL: exercised %u range rows, expected %u\n",
+                (unsigned)exercised, (unsigned)STATE_RANGE_CORRUPT_ROWS);
+        goto done;
+    }
+
+    /* Control: an in-range value with a freshly computed CRC still loads. */
+    memcpy(state, diagnostic_valid, sizeof(state));
+    put_le(state + STATE_PAYLOAD_OFF_FRAME_REMAINDER,
+           (uint64_t)(STATE_DIAGNOSTIC_REMAINDER_BOUND - 1u), 8u);
+    rewrite_state_crc(state);
+    if (ik_machine_state_load(diagnostic_machine, state, sizeof(state)) !=
+            IK_STATUS_OK ||
+        ik_machine_state_save(diagnostic_machine, state, sizeof(state)) !=
+            IK_STATUS_OK) {
+        (void)fail("a valid diagnostic state with a fresh CRC did not load");
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    ik_machine_destroy(diagnostic_machine);
+    return ok;
+}
+
 static int both_profiles(int (*test_fn)(int))
 {
     return test_fn(IK_TEST_PROFILE_DIAGNOSTIC) &&
@@ -963,7 +1123,7 @@ int main(void)
     int failed = 0;
 
     puts("TAP version 13");
-    puts("1..13");
+    puts("1..14");
     if (both_profiles(test_mid_run_equality)) {
         puts("ok 1 - a mid-run state continues byte for byte on both profiles, fresh and used");
     } else {
@@ -1045,6 +1205,12 @@ int main(void)
         puts("ok 13 - a state truncated at any section boundary is refused as an invalid argument");
     } else {
         puts("not ok 13 - a state truncated at any section boundary is refused as an invalid argument");
+        failed = 1;
+    }
+    if (test_range_matrix()) {
+        puts("ok 14 - 27 re-checksummed out-of-range rows are refused as state corrupt");
+    } else {
+        puts("not ok 14 - 27 re-checksummed out-of-range rows are refused as state corrupt");
         failed = 1;
     }
     return failed ? EXIT_FAILURE : EXIT_SUCCESS;
