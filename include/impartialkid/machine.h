@@ -143,7 +143,13 @@ typedef struct ik_audio_info {
 /* Supplying neither allocator callback selects malloc/free. Supplying exactly
  * one callback is rejected. Original-profile guest cycles are F8 Phi periods;
  * IKD1 uses its legacy diagnostic timing units. Runs retire whole instructions;
- * an instruction that does not fit the remaining budget is left pending. */
+ * an instruction that does not fit the remaining budget is left pending.
+ * An illegal-opcode or unmapped-access stop is latched: later runs retire
+ * nothing and repeat that reason and PC until a cold reset (which a load
+ * requires before running). Budget and frame stops are not latched.
+ * A stopped machine completes no more frames: the video and audio calls keep
+ * returning those of the last completed frame, or IK_STATUS_INVALID_STATE if
+ * there is none. Hosts should not replay that audio while stopped. */
 ik_status ik_machine_create(ik_machine **out_machine, ik_allocator allocator);
 void ik_machine_destroy(ik_machine *machine);
 ik_status ik_machine_load(ik_machine *machine, const uint8_t *image, size_t image_size);

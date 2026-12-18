@@ -1392,6 +1392,64 @@ static int test_original_reset_replay(void)
     return 1;
 }
 
+static int test_fault_latch(void)
+{
+    /* LI, a reserved encoding, then a legal LI that must never execute. */
+    const uint8_t program[] = {0x20u, 0x11u, 0x2du, 0x20u, 0x22u};
+    static const uint64_t budgets[] = {100000u, 4u, 0u};
+    uint8_t psu[IK_CHANNEL_F_FIRMWARE_SIZE];
+    ik_channel_f_media media;
+    ik_machine *machine = NULL;
+    ik_run_result fault;
+    ik_run_result again;
+    ik_snapshot before;
+    ik_snapshot after;
+    size_t i;
+    int ok = 0;
+
+    if (!make_program_machine(program, sizeof(program), 512u, 0u, &machine)) return 0;
+    if (!run_exact(machine, 100000u, &fault) ||
+        fault.stop_reason != IK_STOP_ILLEGAL_OPCODE ||
+        ik_machine_snapshot(machine, &before) != IK_STATUS_OK) {
+        (void)fail("reserved encoding did not stop", 0x2du);
+        goto done;
+    }
+    for (i = 0u; i < sizeof(budgets) / sizeof(budgets[0]); ++i) {
+        if (!run_exact(machine, budgets[i], &again) ||
+            again.stop_reason != fault.stop_reason || again.pc0 != fault.pc0 ||
+            again.guest_cycles != 0u || again.has_fetch || again.frame_completed ||
+            ik_machine_snapshot(machine, &after) != IK_STATUS_OK ||
+            memcmp(&before, &after, sizeof(before)) != 0) {
+            (void)fail("fault stop did not stay stopped", 0x2du);
+            goto done;
+        }
+    }
+    if (ik_machine_cold_reset(machine) != IK_STATUS_OK ||
+        !run_exact(machine, 10u, &again) || again.guest_cycles != 10u ||
+        again.stop_reason != IK_STOP_BUDGET || !run_exact(machine, 10u, &again) ||
+        again.stop_reason != IK_STOP_ILLEGAL_OPCODE) {
+        (void)fail("cold reset did not clear the fault stop", 0x2du);
+        goto done;
+    }
+    memset(psu, 0x2b, sizeof(psu));
+    media.psu1.data = psu;
+    media.psu1.size = sizeof(psu);
+    media.psu2 = media.psu1;
+    media.cart.data = NULL;
+    media.cart.size = 0u;
+    if (ik_machine_load_channel_f(machine, &media) != IK_STATUS_OK ||
+        ik_machine_cold_reset(machine) != IK_STATUS_OK ||
+        !run_exact(machine, 8u, &again) || again.guest_cycles != 8u ||
+        again.stop_reason != IK_STOP_BUDGET) {
+        (void)fail("reload did not clear the fault stop", 0x2du);
+        goto done;
+    }
+    ok = 1;
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--cart-startup") == 0) {
@@ -1417,12 +1475,13 @@ int main(int argc, char **argv)
         !test_branches_and_call_stack() || !test_isar_and_data_counters() ||
         !test_flags_decimal_and_interrupt_control() ||
         !test_binary_alu_matrix() || !test_decimal_alu_matrix() ||
-        !test_branch_matrix()) return EXIT_FAILURE;
+        !test_branch_matrix() || !test_fault_latch()) return EXIT_FAILURE;
     puts("ok 1 - all documented and reserved F3850 encodings match independent opcode witnesses");
     puts("ok 2 - original DCI exact and one-Phi-short budgets preserve atomic retirement");
     puts("ok 3 - ROMC 01 branches and PI/POP preserve source-derived PC0/PC1 behavior");
     puts("ok 4 - ROMC memory, DCO exchange and ISAR low-bank wrap match literal witnesses");
     puts("ok 5 - arithmetic/decimal flags and DI/EI/reset follow the original F8 guide");
     puts("ok 6 - generated binary, BCD and branch matrices match independent expectations");
+    puts("ok 7 - a fault stop stays stopped until cold reset or reload");
     return EXIT_SUCCESS;
 }

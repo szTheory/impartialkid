@@ -10,6 +10,9 @@
 #define IK_LIBRETRO_FRAME_BUDGET UINT64_C(100000)
 #define IK_LIBRETRO_STEREO_SAMPLES (2u * IK_AUDIO_MAX_SAMPLES_PER_FRAME)
 #define IK_SYSTEM_PATH_CAPACITY 4096u
+/* Nominal samples per video frame, used for silence while the guest is stopped. */
+#define IK_DIAGNOSTIC_SILENT_SAMPLES 801u
+#define IK_CHANNEL_F_SILENT_SAMPLES 793u
 
 typedef enum firmware_read_result {
     FIRMWARE_READ_OK = 0,
@@ -30,6 +33,7 @@ typedef struct libretro_core {
     ik_machine *machine;
     int initialized;
     int original_profile;
+    int guest_stop_logged;
     unsigned controller_device[2];
     int controller_device_set[2];
     uint8_t rgb[IK_VIDEO_BUFFER_SIZE];
@@ -336,10 +340,39 @@ static void poll_channel_f_input(ik_channel_f_input *input)
     }
 }
 
+static void convert_video(const ik_video_info *info)
+{
+    size_t sample;
+    for (sample = 0u; sample < (size_t)info->width * info->height; ++sample) {
+        size_t offset = (sample / info->width) * info->pitch +
+                        (sample % info->width) * IK_VIDEO_BYTES_PER_PIXEL;
+        core.xrgb[sample] = ((uint32_t)core.rgb[offset] << 16) |
+                            ((uint32_t)core.rgb[offset + 1u] << 8) |
+                            (uint32_t)core.rgb[offset + 2u];
+    }
+}
+
+static void present(unsigned width, unsigned height, size_t audio_frames)
+{
+    size_t sample;
+    if (core.video_refresh != NULL) {
+        core.video_refresh(core.xrgb, width, height,
+                           width * sizeof(core.xrgb[0]));
+    }
+    if (core.audio_sample_batch != NULL) {
+        (void)core.audio_sample_batch(core.stereo, audio_frames);
+    } else if (core.audio_sample != NULL) {
+        for (sample = 0u; sample < audio_frames; ++sample) {
+            core.audio_sample(core.stereo[sample * 2u], core.stereo[sample * 2u + 1u]);
+        }
+    }
+}
+
 RETRO_API void retro_reset(void)
 {
-    if (core.machine != NULL) {
-        (void)ik_machine_cold_reset(core.machine);
+    if (core.machine != NULL &&
+        ik_machine_cold_reset(core.machine) == IK_STATUS_OK) {
+        core.guest_stop_logged = 0;
     }
 }
 
@@ -377,9 +410,27 @@ RETRO_API void retro_run(void)
         return;
     }
     if (result.stop_reason != IK_STOP_FRAME || !result.frame_completed) {
-        report_guest_stop(&result);
+        /* The frontend still needs a frame: the machine's last completed
+         * picture, or black before the first one, with silence. */
+        if (!core.guest_stop_logged) {
+            report_guest_stop(&result);
+            core.guest_stop_logged = 1;
+        }
+        memset(core.xrgb, 0, sizeof(core.xrgb));
+        if (ik_machine_video(core.machine, core.rgb, sizeof(core.rgb),
+                             &video_info) == IK_STATUS_OK) {
+            convert_video(&video_info);
+        }
+        memset(core.stereo, 0, sizeof(core.stereo));
+        if (core.original_profile) {
+            present(IK_CHANNEL_F_VIDEO_WIDTH, IK_CHANNEL_F_VIDEO_HEIGHT,
+                    IK_CHANNEL_F_SILENT_SAMPLES);
+        } else {
+            present(IK_VIDEO_WIDTH, IK_VIDEO_HEIGHT, IK_DIAGNOSTIC_SILENT_SAMPLES);
+        }
         return;
     }
+    core.guest_stop_logged = 0;
     if (ik_machine_video(core.machine, core.rgb, sizeof(core.rgb), &video_info) != IK_STATUS_OK ||
         ik_machine_audio(core.machine, core.mono, IK_AUDIO_MAX_SAMPLES_PER_FRAME,
                          &audio_info) != IK_STATUS_OK ||
@@ -394,29 +445,13 @@ RETRO_API void retro_run(void)
         return;
     }
 
-    for (sample = 0u; sample < (size_t)video_info.width * video_info.height; ++sample) {
-        size_t offset = (sample / video_info.width) * video_info.pitch +
-                        (sample % video_info.width) * IK_VIDEO_BYTES_PER_PIXEL;
-        core.xrgb[sample] = ((uint32_t)core.rgb[offset] << 16) |
-                            ((uint32_t)core.rgb[offset + 1u] << 8) |
-                            (uint32_t)core.rgb[offset + 2u];
-    }
+    convert_video(&video_info);
     for (sample = 0u; sample < audio_info.sample_count; ++sample) {
         core.stereo[sample * 2u] = core.mono[sample];
         core.stereo[sample * 2u + 1u] = core.mono[sample];
     }
 
-    if (core.video_refresh != NULL) {
-        core.video_refresh(core.xrgb, video_info.width, video_info.height,
-                           video_info.width * sizeof(core.xrgb[0]));
-    }
-    if (core.audio_sample_batch != NULL) {
-        (void)core.audio_sample_batch(core.stereo, audio_info.sample_count);
-    } else if (core.audio_sample != NULL) {
-        for (sample = 0u; sample < audio_info.sample_count; ++sample) {
-            core.audio_sample(core.stereo[sample * 2u], core.stereo[sample * 2u + 1u]);
-        }
-    }
+    present(video_info.width, video_info.height, audio_info.sample_count);
 }
 
 RETRO_API bool retro_load_game(const struct retro_game_info *info)
@@ -489,6 +524,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *info)
     core.machine = candidate;
     core.original_profile = original_profile;
     ik_machine_destroy(previous);
+    core.guest_stop_logged = 0;
     return true;
 }
 

@@ -314,6 +314,95 @@ static int check_output_capacity(ik_machine *machine,
     return 1;
 }
 
+static int check_fault_stays_stopped(const uint8_t image[IK_IMAGE_SIZE])
+{
+    /* Each program faults on a different path; the trailing NOPs would run
+     * if a later call resumed past the fault. */
+    static const struct {
+        uint8_t program[5];
+        ik_stop_reason reason;
+    } cases[] = {
+        {{0x2du, 0x2bu, 0x2bu, 0x2bu, 0x2bu}, IK_STOP_ILLEGAL_OPCODE},
+        {{0x26u, 0x08u, 0x2bu, 0x2bu, 0x2bu}, IK_STOP_ILLEGAL_OPCODE},
+        {{0x2au, 0x10u, 0x00u, 0x16u, 0x2bu}, IK_STOP_UNMAPPED_DATA},
+        {{0x29u, 0x10u, 0x00u, 0x2bu, 0x2bu}, IK_STOP_UNMAPPED_FETCH}
+    };
+    uint8_t faulting[IK_IMAGE_SIZE];
+    size_t i;
+
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        ik_machine *machine = NULL;
+        ik_run_result fault;
+        ik_run_result again;
+        int ok;
+
+        memcpy(faulting, image, sizeof(faulting));
+        memcpy(faulting + IK_IMAGE_HEADER_SIZE, cases[i].program,
+               sizeof(cases[i].program));
+        ok = make_loaded_machine(&machine, faulting) == IK_STATUS_OK &&
+             ik_machine_run(machine, 1000u, &fault) == IK_STATUS_OK &&
+             fault.stop_reason == cases[i].reason &&
+             ik_machine_run(machine, 1000u, &again) == IK_STATUS_OK &&
+             again.stop_reason == fault.stop_reason && again.pc0 == fault.pc0 &&
+             again.guest_cycles == 0u && !again.has_fetch &&
+             ik_machine_cold_reset(machine) == IK_STATUS_OK &&
+             ik_machine_run(machine, 1000u, &again) == IK_STATUS_OK &&
+             again.stop_reason == fault.stop_reason && again.pc0 == fault.pc0 &&
+             again.has_fetch &&
+             ik_machine_load(machine, image, IK_IMAGE_SIZE) == IK_STATUS_OK &&
+             ik_machine_cold_reset(machine) == IK_STATUS_OK &&
+             ik_machine_run(machine, 42u, &again) == IK_STATUS_OK &&
+             again.stop_reason == IK_STOP_BUDGET && again.guest_cycles != 0u;
+        ik_machine_destroy(machine);
+        if (!ok) {
+            fprintf(stderr, "ASSERT_FAIL: fault stop did not stay stopped, case %u\n",
+                    (unsigned)i);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* A stopped machine keeps reporting its last completed frame, unchanged. */
+static int check_stopped_output(const uint8_t image[IK_IMAGE_SIZE])
+{
+    /* White pixel with the tone on, then 16-Phi port reads off the end. */
+    static const uint8_t setup[] = {0x20u, 0x00u, 0xb1u, 0x20u, 0xc0u, 0xb5u,
+                                    0x20u, 0x20u, 0xb0u};
+    static uint8_t stopping[IK_IMAGE_SIZE];
+    static uint8_t video[2][IK_VIDEO_BUFFER_SIZE];
+    static int16_t audio[2][IK_AUDIO_MAX_SAMPLES_PER_FRAME];
+    ik_video_info video_info;
+    ik_audio_info audio_info[2];
+    ik_machine *machine = NULL;
+    ik_run_result result;
+    int ok;
+
+    memcpy(stopping, image, sizeof(stopping));
+    memset(stopping + IK_IMAGE_HEADER_SIZE, 0xa4,
+           sizeof(stopping) - IK_IMAGE_HEADER_SIZE);
+    memcpy(stopping + IK_IMAGE_HEADER_SIZE, setup, sizeof(setup));
+    ok = make_loaded_machine(&machine, stopping) == IK_STATUS_OK &&
+         ik_machine_run(machine, 100000u, &result) == IK_STATUS_OK &&
+         result.stop_reason == IK_STOP_FRAME &&
+         ik_machine_video(machine, video[0], sizeof(video[0]), &video_info) == IK_STATUS_OK &&
+         ik_machine_audio(machine, audio[0], IK_AUDIO_MAX_SAMPLES_PER_FRAME,
+                          &audio_info[0]) == IK_STATUS_OK &&
+         ik_machine_run(machine, 100000u, &result) == IK_STATUS_OK &&
+         result.stop_reason == IK_STOP_UNMAPPED_FETCH &&
+         ik_machine_run(machine, 100000u, &result) == IK_STATUS_OK &&
+         ik_machine_video(machine, video[1], sizeof(video[1]), &video_info) == IK_STATUS_OK &&
+         ik_machine_audio(machine, audio[1], IK_AUDIO_MAX_SAMPLES_PER_FRAME,
+                          &audio_info[1]) == IK_STATUS_OK &&
+         memcmp(video[0], video[1], sizeof(video[0])) == 0 &&
+         audio_info[0].sample_count == audio_info[1].sample_count &&
+         memcmp(audio[0], audio[1],
+                audio_info[0].sample_count * sizeof(audio[0][0])) == 0;
+    ik_machine_destroy(machine);
+    if (!ok) fputs("ASSERT_FAIL: stopped machine changed its reported output\n", stderr);
+    return ok;
+}
+
 static int run_device_mode(const uint8_t image[IK_IMAGE_SIZE])
 {
     ik_machine *machine = NULL;
@@ -335,7 +424,8 @@ static int run_device_mode(const uint8_t image[IK_IMAGE_SIZE])
 
     status = ik_machine_run(NULL, 1u, &result);
     if (status != IK_STATUS_INVALID_ARGUMENT || !check_invalid_port_read(image) ||
-        !check_unloaded_machine_rejects_run()) {
+        !check_unloaded_machine_rejects_run() || !check_fault_stays_stopped(image) ||
+        !check_stopped_output(image)) {
         ok = 0;
         if (status != IK_STATUS_INVALID_ARGUMENT) {
             fprintf(stderr, "ASSERT_FAIL: null machine run status=%s\n", ik_status_name(status));
