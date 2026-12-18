@@ -5,7 +5,7 @@ C. It runs original NTSC Channel F software as a libretro core.
 
 ## Get it
 
-[v1.2.0-rc.2](https://github.com/szTheory/impartialkid/releases/tag/v1.2.0-rc.2)
+[v1.3.0-rc.1](https://github.com/szTheory/impartialkid/releases/tag/v1.3.0-rc.1)
 is a prerelease for Linux x86-64. Follow the
 [Steam Deck install guide](docs/steam-deck.md), which covers RetroArch Flatpak
 with ES-DE, upgrading, rolling back and installing by hand.
@@ -17,7 +17,7 @@ cartridge files. None are included.
 
 The core accepts four cartridges: Videocart 1, Video Whizball, Pro Football and
 Videocart 2 (Desert Fox / Shooting Gallery). Other cartridges are refused. The
-[release notes](https://github.com/szTheory/impartialkid/releases/tag/v1.2.0-rc.2)
+[release notes](https://github.com/szTheory/impartialkid/releases/tag/v1.3.0-rc.1)
 say what was checked for this build and where.
 
 Save states and rewind work through the core. A slot saved during play loads

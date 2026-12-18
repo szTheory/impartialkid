@@ -280,8 +280,12 @@ no libfuturo snapshots) and the audible check that is still pending.
 
 ## Deck status
 
-Results on a Steam Deck differ by build. CI does not test SteamOS or a
-RetroArch installation. The release notes for your version state what was
+v1.3.0-rc.1 was checked by the owner on a Steam Deck with RetroArch Flatpak
+1.22.2 through the regular ES-DE Video Whizball entry, with isolated saves and
+states: a slot saved during play loaded back within the session and after a
+relaunch, and rewind stepped back through play. Live audio restoration was not
+separately scored. Results differ by build; CI does not test SteamOS or a
+RetroArch installation, and the release notes for your version state what was
 checked on a Deck.
 
 ## Maintainer checks from a source checkout
