@@ -33,20 +33,60 @@ board type is not inferred from file length: there is no universal in-band
 board marker in the available metadata. Production accepts only exact
 published `(length, CRC-32)` identities for standard ROM-only boards.
 
+<!-- BEGIN GENERATED: channel-f-identities -->
+### Admitted standard ROM-only identities
+
 | Cartridge | Board | Length | CRC-32/ISO-HDLC | Policy |
 |---|---|---:|---:|---|
-| Videocart 1 | ROM-only | 2048 | `ff4768b0` | supported |
-| Videocart 2 (Desert Fox / Shooting Gallery) | ROM-only | 2048 | `1570934b` | supported |
-| Video Whizball | ROM-only | 3072 | `65fdfe49` | supported |
-| Pro Football | ROM-only | 4096 | `a1ae99be` | supported |
-| Maze | RAM board | 2048 | `4d42b296` | known unsupported |
-| Maze, alternate dump | RAM board | 2048 | `0a948b61` | known unsupported |
-| Hangman | RAM board | 3072 | `9238d6ce` | known unsupported |
-| Ordtävling | RAM board | 3072 | `3a386e79` | known unsupported |
-| Rat' Mal | RAM board | 4096 | `87752425` | known unsupported |
-| Chess / Schach | RAM board | 6144 | `04fb6dce` | known unsupported |
-| Multicart | banked board | 262144 | `a1ecbd58` | known unsupported |
-| Multicart, earlier dump | banked board | 262144 | `ad4ebe3f` | known unsupported |
+| Baseball (`baseball`) | ROM-only | 2048 | `01129bcd` | admitted |
+| Spitfire (prototype) (`spitfirep`) | ROM-only | 2048 | `0a728afc` | admitted |
+| Memory Match 1 & 2 (`memory`) | ROM-only | 2048 | `104b5e18` | admitted |
+| Desert Fox / Shooting Gallery (`dsrtfox`) | ROM-only | 2048 | `1570934b` | admitted |
+| Space War (`spacewar`) | ROM-only | 2048 | `22ef49e8` | admitted |
+| Magic Numbers / Mind Reader / Nim (`magicnum`) | ROM-only | 2048 | `24da0529` | admitted |
+| Robot War / Torpedo Alley (`robotwar`) | ROM-only | 2048 | `38241e4f` | admitted |
+| Color Organ (prototype) (`clrorgan`) | ROM-only | 2048 | `3fa2d4eb` | admitted |
+| Democart 1 (`democrt1`) | ROM-only | 2048 | `42727ad5` | admitted |
+| Democart 2 (`democrt2`) | ROM-only | 2048 | `44cf1d89` | admitted |
+| Math Quiz 2 (`mthquiz2`) | ROM-only | 2048 | `4aa7ea97` | admitted |
+| Spitfire (`spitfire`) | ROM-only | 2048 | `5357c5f6` | admitted |
+| Drag Race (`dragrace`) | ROM-only | 2048 | `6a64dda3` | admitted |
+| Muehle / Tontauben-Schiessen / Kreatives Malspiel / Videoscope (Germany) (`muehle`) | ROM-only | 2048 | `7124dc59` | admitted |
+| Pinball Challenge (alt) (`pinballa`) | ROM-only | 2048 | `7cadf0fd` | admitted |
+| Robot War (prototype) (`robotwarp`) | ROM-only | 2048 | `7f62a23c` | admitted |
+| Bowling (`bowling`) | ROM-only | 2048 | `94322c79` | admitted |
+| Backgammon / Acey-Deucey (`backgamm`) | ROM-only | 2048 | `a1731b52` | admitted |
+| Galactic Space Wars (prototype) (`galacticp`) | ROM-only | 2048 | `a61258a8` | admitted |
+| Slot Machine (`slotmchn`) | ROM-only | 2048 | `b7eabd08` | admitted |
+| Math Quiz 1 (`mthquiz1`) | ROM-only | 2048 | `bb4c24a2` | admitted |
+| Pinball Challenge (`pinball`) | ROM-only | 2048 | `c610b330` | admitted |
+| Galactic Space Wars / Lunar Lander (`galactic`) | ROM-only | 2048 | `c8ef3410` | admitted |
+| Sonar Search (`sonrsrch`) | ROM-only | 2048 | `dbdc56bf` | admitted |
+| Dodge It (`dodgeit`) | ROM-only | 2048 | `e3c1811c` | admitted |
+| Video Blackjack (`vblckjck`) | ROM-only | 2048 | `e98d4456` | admitted |
+| Checkers (`checkers`) | ROM-only | 2048 | `fdae7044` | admitted |
+| Tic-Tac-Toe / Shooting Gallery / Doodle / Quadra-Doodle (`tctactoe`) | ROM-only | 2048 | `ff4768b0` | admitted |
+| Video Whizball (`whizball`) | ROM-only | 3072 | `65fdfe49` | admitted |
+| Casino Poker (`casinop`) | ROM-only | 4096 | `5aa30c12` | admitted |
+| Draw Poker (prototype) (`drawpkr`) | ROM-only | 4096 | `619fcc00` | admitted |
+| Football (prototype) (`football`) | ROM-only | 4096 | `7e5dafea` | admitted |
+| Alien Invasion (`alieninv`) | ROM-only | 4096 | `85e00865` | admitted |
+| Pro Football (`pfootbll`) | ROM-only | 4096 | `a1ae99be` | admitted |
+| Werbetextcassette (`werbetxt`) | ROM-only | 4096 | `da351c39` | admitted |
+
+### Refused non-standard identities
+
+| Cartridge | Board | Length | CRC-32/ISO-HDLC | Policy |
+|---|---|---:|---:|---|
+| Maze / Jailbreak / Blind-man's-bluff / Trailblazer (alt) (`mazea`) | RAM board | 2048 | `0a948b61` | refused: RAM board (maze class) |
+| Maze / Jailbreak / Blind-man's-bluff / Trailblazer (`maze`) | RAM board | 2048 | `4d42b296` | refused: RAM board (maze class) |
+| Ordtävling (Sweden) (`ordtvlng`) | RAM board | 3072 | `3a386e79` | refused: RAM board (hangman class) |
+| Rat' Mal (Germany) (`ratmal`) | RAM board | 3072 | `87752425` | refused: RAM board (hangman class) |
+| Hangman (`hangman`) | RAM board | 3072 | `9238d6ce` | refused: RAM board (hangman class) |
+| Schach (Germany) (`schach`) | RAM board | 6144 | `04fb6dce` | refused: RAM board (chess class) |
+| Channel F Multi-Cart (final) (`multicrt`) | banked board | 262144 | `a1ecbd58` | refused: banked board (MAME slot multi) |
+| Channel F Multi-Cart (older) (`multicrto`) | banked board | 262144 | `ad4ebe3f` | refused: banked board (MAME slot multi_old) |
+<!-- END GENERATED: channel-f-identities -->
 
 The sizes, CRCs and board labels are published metadata facts from the
 [CC0-1.0 MAME Channel F software list at the same revision](https://github.com/mamedev/mame/blob/954def46685cd0276671138fbd032036b1a771fb/hash/channelf.xml).

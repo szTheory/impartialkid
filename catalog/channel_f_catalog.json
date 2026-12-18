@@ -1,0 +1,443 @@
+{
+  "admission_rule": "slot == \"std\"",
+  "entries": [
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "01129bcd",
+      "description": "Baseball",
+      "exclusion_reason": null,
+      "name": "baseball",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "0a728afc",
+      "description": "Spitfire (prototype)",
+      "exclusion_reason": null,
+      "name": "spitfirep",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": false,
+      "board": "ram",
+      "crc32": "0a948b61",
+      "description": "Maze / Jailbreak / Blind-man's-bluff / Trailblazer (alt)",
+      "exclusion_reason": "RAM board (maze class)",
+      "name": "mazea",
+      "size": 2048,
+      "slot": "maze"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "104b5e18",
+      "description": "Memory Match 1 & 2",
+      "exclusion_reason": null,
+      "name": "memory",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "1570934b",
+      "description": "Desert Fox / Shooting Gallery",
+      "exclusion_reason": null,
+      "name": "dsrtfox",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "22ef49e8",
+      "description": "Space War",
+      "exclusion_reason": null,
+      "name": "spacewar",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "24da0529",
+      "description": "Magic Numbers / Mind Reader / Nim",
+      "exclusion_reason": null,
+      "name": "magicnum",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "38241e4f",
+      "description": "Robot War / Torpedo Alley",
+      "exclusion_reason": null,
+      "name": "robotwar",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "3fa2d4eb",
+      "description": "Color Organ (prototype)",
+      "exclusion_reason": null,
+      "name": "clrorgan",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "42727ad5",
+      "description": "Democart 1",
+      "exclusion_reason": null,
+      "name": "democrt1",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "44cf1d89",
+      "description": "Democart 2",
+      "exclusion_reason": null,
+      "name": "democrt2",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "4aa7ea97",
+      "description": "Math Quiz 2",
+      "exclusion_reason": null,
+      "name": "mthquiz2",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": false,
+      "board": "ram",
+      "crc32": "4d42b296",
+      "description": "Maze / Jailbreak / Blind-man's-bluff / Trailblazer",
+      "exclusion_reason": "RAM board (maze class)",
+      "name": "maze",
+      "size": 2048,
+      "slot": "maze"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "5357c5f6",
+      "description": "Spitfire",
+      "exclusion_reason": null,
+      "name": "spitfire",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "6a64dda3",
+      "description": "Drag Race",
+      "exclusion_reason": null,
+      "name": "dragrace",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "7124dc59",
+      "description": "Muehle / Tontauben-Schiessen / Kreatives Malspiel / Videoscope (Germany)",
+      "exclusion_reason": null,
+      "name": "muehle",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "7cadf0fd",
+      "description": "Pinball Challenge (alt)",
+      "exclusion_reason": null,
+      "name": "pinballa",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "7f62a23c",
+      "description": "Robot War (prototype)",
+      "exclusion_reason": null,
+      "name": "robotwarp",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "94322c79",
+      "description": "Bowling",
+      "exclusion_reason": null,
+      "name": "bowling",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "a1731b52",
+      "description": "Backgammon / Acey-Deucey",
+      "exclusion_reason": null,
+      "name": "backgamm",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "a61258a8",
+      "description": "Galactic Space Wars (prototype)",
+      "exclusion_reason": null,
+      "name": "galacticp",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "b7eabd08",
+      "description": "Slot Machine",
+      "exclusion_reason": null,
+      "name": "slotmchn",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "bb4c24a2",
+      "description": "Math Quiz 1",
+      "exclusion_reason": null,
+      "name": "mthquiz1",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "c610b330",
+      "description": "Pinball Challenge",
+      "exclusion_reason": null,
+      "name": "pinball",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "c8ef3410",
+      "description": "Galactic Space Wars / Lunar Lander",
+      "exclusion_reason": null,
+      "name": "galactic",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "dbdc56bf",
+      "description": "Sonar Search",
+      "exclusion_reason": null,
+      "name": "sonrsrch",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "e3c1811c",
+      "description": "Dodge It",
+      "exclusion_reason": null,
+      "name": "dodgeit",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "e98d4456",
+      "description": "Video Blackjack",
+      "exclusion_reason": null,
+      "name": "vblckjck",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "fdae7044",
+      "description": "Checkers",
+      "exclusion_reason": null,
+      "name": "checkers",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "ff4768b0",
+      "description": "Tic-Tac-Toe / Shooting Gallery / Doodle / Quadra-Doodle",
+      "exclusion_reason": null,
+      "name": "tctactoe",
+      "size": 2048,
+      "slot": "std"
+    },
+    {
+      "admitted": false,
+      "board": "ram",
+      "crc32": "3a386e79",
+      "description": "Ordt\u00e4vling (Sweden)",
+      "exclusion_reason": "RAM board (hangman class)",
+      "name": "ordtvlng",
+      "size": 3072,
+      "slot": "hangman"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "65fdfe49",
+      "description": "Video Whizball",
+      "exclusion_reason": null,
+      "name": "whizball",
+      "size": 3072,
+      "slot": "std"
+    },
+    {
+      "admitted": false,
+      "board": "ram",
+      "crc32": "87752425",
+      "description": "Rat' Mal (Germany)",
+      "exclusion_reason": "RAM board (hangman class)",
+      "name": "ratmal",
+      "size": 3072,
+      "slot": "hangman"
+    },
+    {
+      "admitted": false,
+      "board": "ram",
+      "crc32": "9238d6ce",
+      "description": "Hangman",
+      "exclusion_reason": "RAM board (hangman class)",
+      "name": "hangman",
+      "size": 3072,
+      "slot": "hangman"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "5aa30c12",
+      "description": "Casino Poker",
+      "exclusion_reason": null,
+      "name": "casinop",
+      "size": 4096,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "619fcc00",
+      "description": "Draw Poker (prototype)",
+      "exclusion_reason": null,
+      "name": "drawpkr",
+      "size": 4096,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "7e5dafea",
+      "description": "Football (prototype)",
+      "exclusion_reason": null,
+      "name": "football",
+      "size": 4096,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "85e00865",
+      "description": "Alien Invasion",
+      "exclusion_reason": null,
+      "name": "alieninv",
+      "size": 4096,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "a1ae99be",
+      "description": "Pro Football",
+      "exclusion_reason": null,
+      "name": "pfootbll",
+      "size": 4096,
+      "slot": "std"
+    },
+    {
+      "admitted": true,
+      "board": "rom_only",
+      "crc32": "da351c39",
+      "description": "Werbetextcassette",
+      "exclusion_reason": null,
+      "name": "werbetxt",
+      "size": 4096,
+      "slot": "std"
+    },
+    {
+      "admitted": false,
+      "board": "ram",
+      "crc32": "04fb6dce",
+      "description": "Schach (Germany)",
+      "exclusion_reason": "RAM board (chess class)",
+      "name": "schach",
+      "size": 6144,
+      "slot": "chess"
+    },
+    {
+      "admitted": false,
+      "board": "banked",
+      "crc32": "a1ecbd58",
+      "description": "Channel F Multi-Cart (final)",
+      "exclusion_reason": "banked board (MAME slot multi)",
+      "name": "multicrt",
+      "size": 262144,
+      "slot": "multi"
+    },
+    {
+      "admitted": false,
+      "board": "banked",
+      "crc32": "ad4ebe3f",
+      "description": "Channel F Multi-Cart (older)",
+      "exclusion_reason": "banked board (MAME slot multi_old)",
+      "name": "multicrto",
+      "size": 262144,
+      "slot": "multi_old"
+    }
+  ],
+  "schema": "impartialkid-channel-f-catalog-v1",
+  "source": {
+    "license": "CC0-1.0",
+    "name": "MAME hash/channelf.xml",
+    "revision": "954def46685cd0276671138fbd032036b1a771fb",
+    "url": "https://github.com/mamedev/mame/blob/954def46685cd0276671138fbd032036b1a771fb/hash/channelf.xml",
+    "xml_sha256": "6fda4db4867b1e52db394b5dfea6ccf1b96df6f1bd5dbd172003a8a33b0f0c7f"
+  }
+}
