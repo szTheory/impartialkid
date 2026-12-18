@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#if !defined(_WIN32)
+/* POSIX 2001: exposes both clock_gettime (>= 199309L) and snprintf. */
+#define _POSIX_C_SOURCE 200112L
+#endif
 #include "libretro.h"
 #include "impartialkid/machine.h"
 #include "channel_f_media.h"
@@ -9,6 +13,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -50,6 +55,8 @@ static void *find_symbol(module_handle module, const char *name) { return dlsym(
 #define STEREO_SAMPLES (2u * MAX_AUDIO_FRAMES)
 #define NO_CONTENT_WIDTH 102u
 #define NO_CONTENT_HEIGHT 58u
+#define RUN_AHEAD_FRAMES 8
+#define RUN_AHEAD_CAPTURES (RUN_AHEAD_FRAMES + 1)
 
 typedef unsigned (RETRO_CALLCONV *api_version_fn)(void);
 typedef void (RETRO_CALLCONV *set_environment_fn)(retro_environment_t);
@@ -377,6 +384,55 @@ static int remove_file(const char *directory, const char *name)
     char path[1200];
     int path_size = snprintf(path, sizeof(path), "%s/%s", directory, name);
     return path_size >= 0 && (size_t)path_size < sizeof(path) && remove(path) == 0;
+}
+
+/* Copy the module image to a second path so a second load yields an independent
+ * static core. ".copy" is inserted before the final extension (or appended when
+ * there is none) to keep the loader's extension handling unchanged. */
+static int copy_module(const char *source, char *destination, size_t capacity)
+{
+    const char *separator = strrchr(source, '/');
+    const char *backslash = strrchr(source, '\\');
+    const char *dot = strrchr(source, '.');
+    size_t base_offset = 0u;
+    FILE *input;
+    FILE *output;
+    uint8_t chunk[4096];
+    size_t count;
+    int path_size;
+    int ok = 1;
+
+    if (backslash != NULL && (separator == NULL || backslash > separator)) {
+        separator = backslash;
+    }
+    if (separator != NULL) {
+        base_offset = (size_t)(separator - source) + 1u;
+    }
+    if (dot != NULL && (size_t)(dot - source) > base_offset) {
+        path_size = snprintf(destination, capacity, "%.*s.copy%s",
+                             (int)(dot - source), source, dot);
+    } else {
+        path_size = snprintf(destination, capacity, "%s.copy", source);
+    }
+    if (path_size < 0 || (size_t)path_size >= capacity) return 0;
+    input = fopen(source, "rb");
+    if (input == NULL) return 0;
+    output = fopen(destination, "wb");
+    if (output == NULL) {
+        (void)fclose(input);
+        return 0;
+    }
+    while ((count = fread(chunk, 1u, sizeof(chunk), input)) > 0u) {
+        if (fwrite(chunk, 1u, count, output) != count) {
+            ok = 0;
+            break;
+        }
+    }
+    if (ferror(input)) ok = 0;
+    if (fclose(output) != 0) ok = 0;
+    if (fclose(input) != 0) ok = 0;
+    if (!ok) (void)remove(destination);
+    return ok;
 }
 
 static void make_no_content_pair(uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE],
@@ -1302,6 +1358,229 @@ static int check_state_contract(core_api *api, const uint8_t *image)
     return 1;
 }
 
+static double monotonic_seconds(void)
+{
+#if defined(_WIN32)
+    static LARGE_INTEGER frequency;
+    LARGE_INTEGER counter;
+    if (frequency.QuadPart == 0) {
+        (void)QueryPerformanceFrequency(&frequency);
+    }
+    (void)QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart / (double)frequency.QuadPart;
+#else
+    struct timespec now;
+    (void)clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0;
+#endif
+}
+
+/* Report the save/load cost as a TAP comment. No wall-clock threshold is
+ * asserted: CI hosts and build types vary. */
+static int measure_state_cost(core_api *api, const uint8_t *state)
+{
+    static uint8_t buffer[IK_MACHINE_STATE_SIZE];
+    enum { COST_ITERATIONS = 1000 };
+    double save_total = 0.0, save_min = 0.0, save_max = 0.0;
+    double load_total = 0.0, load_min = 0.0, load_max = 0.0;
+    double start;
+    double elapsed;
+    int iteration;
+
+    if (!api->serialize(buffer, sizeof(buffer)) ||
+        !api->unserialize(state, IK_MACHINE_STATE_SIZE)) {
+        return fail("state cost warm-up call failed");
+    }
+    for (iteration = 0; iteration < COST_ITERATIONS; ++iteration) {
+        start = monotonic_seconds();
+        if (!api->serialize(buffer, sizeof(buffer))) {
+            return fail("state cost save failed");
+        }
+        elapsed = monotonic_seconds() - start;
+        save_total += elapsed;
+        if (iteration == 0 || elapsed < save_min) save_min = elapsed;
+        if (iteration == 0 || elapsed > save_max) save_max = elapsed;
+    }
+    for (iteration = 0; iteration < COST_ITERATIONS; ++iteration) {
+        start = monotonic_seconds();
+        if (!api->unserialize(state, IK_MACHINE_STATE_SIZE)) {
+            return fail("state cost load failed");
+        }
+        elapsed = monotonic_seconds() - start;
+        load_total += elapsed;
+        if (iteration == 0 || elapsed < load_min) load_min = elapsed;
+        if (iteration == 0 || elapsed > load_max) load_max = elapsed;
+    }
+    printf("# state-size %u save-mean %.3f us save-min %.3f us save-max %.3f us "
+           "load-mean %.3f us load-min %.3f us load-max %.3f us iterations %d\n",
+           (unsigned)IK_MACHINE_STATE_SIZE,
+           save_total * 1e6 / COST_ITERATIONS, save_min * 1e6, save_max * 1e6,
+           load_total * 1e6 / COST_ITERATIONS, load_min * 1e6, load_max * 1e6,
+           COST_ITERATIONS);
+    return 1;
+}
+
+static int check_run_ahead_equality(core_api *api, const char *module_path,
+                                    const uint8_t *image)
+{
+    static uint8_t state[IK_MACHINE_STATE_SIZE];
+    static uint8_t corrupt[IK_MACHINE_STATE_SIZE];
+    static uint32_t ref_pixels[RUN_AHEAD_CAPTURES][FRAME_PIXELS];
+    static int16_t ref_audio[RUN_AHEAD_CAPTURES][STEREO_SAMPLES];
+    static size_t ref_frames[RUN_AHEAD_CAPTURES];
+    core_api api2;
+    module_handle module2 = NULL;
+    struct retro_game_info game;
+    char copy_path[1200];
+    unsigned logs;
+    int api2_initialized = 0;
+    int differs = 0;
+    int ok = 0;
+    int k;
+
+    memset(&game, 0, sizeof(game));
+    game.data = image;
+    game.size = FIXTURE_SIZE;
+    if (!api->load(&game)) {
+        return fail("run-ahead fixture reload failed");
+    }
+    api->reset();
+    clear_capture(false);
+    api->run();
+    if (!api->serialize(state, sizeof(state))) {
+        return fail("run-ahead reference state save failed");
+    }
+    for (k = 0; k < RUN_AHEAD_CAPTURES; ++k) {
+        clear_capture((bool)(k & 1));
+        api->run();
+        if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+            return fail("run-ahead reference frame did not present one picture and one audio batch");
+        }
+        memcpy(ref_pixels[k], frontend.pixels, sizeof(ref_pixels[k]));
+        memcpy(ref_audio[k], frontend.stereo, sizeof(ref_audio[k]));
+        ref_frames[k] = frontend.audio_frames;
+    }
+    for (k = 0; k < RUN_AHEAD_FRAMES; ++k) {
+        if (ref_frames[k] != ref_frames[k + 1] ||
+            memcmp(ref_pixels[k], ref_pixels[k + 1], sizeof(ref_pixels[k])) != 0 ||
+            memcmp(ref_audio[k], ref_audio[k + 1], sizeof(ref_audio[k])) != 0) {
+            differs = 1;
+        }
+    }
+    if (!differs) {
+        return fail("run-ahead reference frames never change; equality is not meaningful");
+    }
+
+    if (!api->unserialize(state, sizeof(state))) {
+        return fail("run-ahead reference state load failed");
+    }
+    for (k = 0; k < RUN_AHEAD_FRAMES; ++k) {
+        clear_capture((bool)(k & 1));
+        api->run();
+        if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+            frontend.audio_frames != ref_frames[k] ||
+            memcmp(frontend.pixels, ref_pixels[k], sizeof(ref_pixels[k])) != 0 ||
+            memcmp(frontend.stereo, ref_audio[k], sizeof(ref_audio[k])) != 0) {
+            return fail("single-instance run-ahead replay did not reproduce a reference frame");
+        }
+    }
+
+    if (!copy_module(module_path, copy_path, sizeof(copy_path))) {
+        return fail("second core module copy could not be created");
+    }
+    module2 = open_module(copy_path);
+    if (module2 == NULL || !load_channel_api(module2, &api2)) {
+        (void)fail("second core module copy could not be opened");
+        goto cleanup;
+    }
+    LOAD_SYMBOL(module2, "retro_serialize_size", api2.serialize_size);
+    LOAD_SYMBOL(module2, "retro_serialize", api2.serialize);
+    LOAD_SYMBOL(module2, "retro_unserialize", api2.unserialize);
+    memset(&frontend, 0, sizeof(frontend));
+    frontend.accept_format = true;
+    frontend.log_available = 0;
+    api2.set_environment(host_environment);
+    api2.set_video(host_video);
+    api2.set_audio(host_audio);
+    api2.set_audio_batch(host_audio_batch);
+    api2.set_input_poll(host_input_poll);
+    api2.set_input_state(host_input_state);
+    api2.init();
+    api2_initialized = 1;
+    if (!api2.load(&game) || !api2.unserialize(state, sizeof(state)) ||
+        api2.serialize_size() != IK_MACHINE_STATE_SIZE) {
+        (void)fail("second instance did not load the shared state at the native size");
+        goto cleanup;
+    }
+    if (api->run == api2.run) {
+#if defined(_WIN32)
+        static const char platform[] = "windows";
+#else
+        static const char platform[] = "posix";
+#endif
+        unsigned char bytes[sizeof(api->run)];
+        char address[2u * sizeof(api->run) + 1u];
+        char message[192];
+        size_t i;
+        memcpy(bytes, &api->run, sizeof(bytes));
+        for (i = 0u; i < sizeof(bytes); ++i) {
+            (void)snprintf(address + i * 2u, 3u, "%02x", bytes[i]);
+        }
+        (void)snprintf(message, sizeof(message),
+                       "two module copies shared retro_run address 0x%s on %s; "
+                       "two-instance equality is unproven",
+                       address, platform);
+        api2.deinit();
+        api2_initialized = 0;
+        close_module(module2);
+        module2 = NULL;
+        (void)remove(copy_path);
+        return fail(message);
+    }
+    for (k = 0; k < RUN_AHEAD_FRAMES; ++k) {
+        clear_capture((bool)(k & 1));
+        api2.run();
+        if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+            frontend.audio_frames != ref_frames[k] ||
+            memcmp(frontend.pixels, ref_pixels[k], sizeof(ref_pixels[k])) != 0 ||
+            memcmp(frontend.stereo, ref_audio[k], sizeof(ref_audio[k])) != 0) {
+            (void)fail("second instance run-ahead replay did not reproduce a reference frame");
+            goto cleanup;
+        }
+    }
+    clear_capture((bool)(RUN_AHEAD_FRAMES & 1));
+    api->run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+        frontend.audio_frames != ref_frames[RUN_AHEAD_FRAMES] ||
+        memcmp(frontend.pixels, ref_pixels[RUN_AHEAD_FRAMES],
+               sizeof(ref_pixels[RUN_AHEAD_FRAMES])) != 0 ||
+        memcmp(frontend.stereo, ref_audio[RUN_AHEAD_FRAMES],
+               sizeof(ref_audio[RUN_AHEAD_FRAMES])) != 0) {
+        (void)fail("instance 1 frame crossed talk from the second instance");
+        goto cleanup;
+    }
+
+    /* The second frontend refused the log interface, so the refusal must take
+     * the stderr path and never reach the host log callback. */
+    memcpy(corrupt, state, sizeof(corrupt));
+    corrupt[IK_MACHINE_STATE_SIZE - 1u] ^= 0x01u;
+    logs = frontend.log_count;
+    if (logs != 0u || api2.unserialize(corrupt, IK_MACHINE_STATE_SIZE) ||
+        frontend.log_count != 0u) {
+        (void)fail("stderr-fallback refusal did not stay off the frontend log callback");
+        goto cleanup;
+    }
+
+    if (!measure_state_cost(api, state)) goto cleanup;
+    ok = 1;
+
+cleanup:
+    if (api2_initialized) api2.deinit();
+    if (module2 != NULL) close_module(module2);
+    (void)remove(copy_path);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     uint8_t image[FIXTURE_SIZE], malformed[FIXTURE_SIZE];
@@ -1481,6 +1760,7 @@ int main(int argc, char **argv)
     }
 
     if (!check_state_contract(&api, image)) goto cleanup;
+    if (!check_run_ahead_equality(&api, argv[1], image)) goto cleanup;
     if (!check_diagnostic_guest_stop(&api, image)) goto cleanup;
     game.data = image;
     if (!api.load(&game)) {
