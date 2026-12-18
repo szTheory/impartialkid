@@ -30,6 +30,13 @@ extern "C" {
 #define IK_AUDIO_SAMPLE_RATE 48000u
 #define IK_AUDIO_CHANNELS 1u
 #define IK_AUDIO_MAX_SAMPLES_PER_FRAME 801u
+/* Save-state wire format. One fixed size for both profiles; the format
+ * version changes whenever any byte's meaning changes. The behaviour revision
+ * is recorded in the header and never refused on. */
+#define IK_MACHINE_STATE_FORMAT_VERSION 1u
+#define IK_MACHINE_STATE_HEADER_SIZE 64u
+#define IK_MACHINE_STATE_SIZE 36176u
+#define IK_BEHAVIOUR_REVISION 1u
 #define IK_INPUT_BUTTON_MASK 0x3fu
 #define IK_CHANNEL_F_PANEL_BUTTON_MASK 0x0fu
 #define IK_CHANNEL_F_HAND_BUTTON_MASK 0xffu
@@ -71,7 +78,11 @@ typedef enum ik_status {
     IK_STATUS_INVALID_STATE,
     IK_STATUS_INVALID_IMAGE,
     IK_STATUS_OUT_OF_MEMORY,
-    IK_STATUS_IO_ERROR
+    IK_STATUS_IO_ERROR,
+    /* Append-only save-state refusals. */
+    IK_STATUS_STATE_FORMAT,
+    IK_STATUS_STATE_MEDIA,
+    IK_STATUS_STATE_CORRUPT
 } ik_status;
 
 typedef enum ik_stop_reason {
@@ -182,6 +193,25 @@ ik_status ik_machine_audio(const ik_machine *machine, int16_t *samples,
                            size_t capacity, ik_audio_info *out_info);
 ik_status ik_machine_vram_read(const ik_machine *machine, uint8_t x, uint8_t y,
                                uint8_t *out_color);
+/* Native save states. The caller owns the buffer; the machine allocates
+ * nothing. A state is exactly IK_MACHINE_STATE_SIZE bytes on every supported
+ * host (little-endian by construction) and belongs to the loaded profile and
+ * media. It holds run state only: never firmware, cartridge or image bytes.
+ *
+ * ik_machine_state_size returns 0 before media is loaded and
+ * IK_MACHINE_STATE_SIZE afterwards.
+ *
+ * ik_machine_state_save requires capacity >= IK_MACHINE_STATE_SIZE, writes
+ * exactly that many bytes and leaves any larger buffer's tail untouched.
+ * ik_machine_state_load requires exactly IK_MACHINE_STATE_SIZE bytes; a
+ * shorter or longer buffer is refused. Both calls return
+ * IK_STATUS_INVALID_STATE before a cold reset, never advance guest time, and
+ * leave the machine byte-identical on every refusal. */
+size_t ik_machine_state_size(const ik_machine *machine);
+ik_status ik_machine_state_save(const ik_machine *machine, void *data,
+                                size_t capacity);
+ik_status ik_machine_state_load(ik_machine *machine, const void *data,
+                                size_t size);
 
 const char *ik_status_name(ik_status status);
 const char *ik_stop_reason_name(ik_stop_reason reason);
