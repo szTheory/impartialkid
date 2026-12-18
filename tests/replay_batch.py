@@ -14,6 +14,7 @@ Exit status: 0 pass, 1 failure.
 import copy
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,7 +25,10 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "catalog" / "replay-batch-1.json"
 CATALOG = ROOT / "catalog" / "channel_f_catalog.json"
+OWNER = ROOT / "catalog" / "owner-batch-1.json"
+RENDERER = ROOT / "tools" / "render-replay-evidence.py"
 SCHEMA = "impartialkid-replay-batch-v1"
+OWNER_SCHEMA = "impartialkid-owner-batch-v1"
 
 
 def load_tool(filename, name):
@@ -41,6 +45,39 @@ MANIFEST_TOOL = load_tool("replay_manifest.py", "replay_manifest_under_test")
 
 def read_document():
     return json.loads(MANIFEST.read_text(encoding="utf-8"))
+
+
+def read_owner():
+    return json.loads(OWNER.read_text(encoding="utf-8"))
+
+
+def complete_owner(batch):
+    """A complete owner file with one run per manifest key."""
+    keys = [row["key"] for row in batch["titles"]]
+    route = "Steam Deck, RetroArch Flatpak 1.22.2, ES-DE Gaming Mode"
+    return {
+        "schema": OWNER_SCHEMA,
+        "batch": batch["batch"],
+        "status": "complete",
+        "build": {
+            "core_sha256": "a" * 64,
+            "archive_sha256": "b" * 64,
+            "source_commit": "c" * 40,
+        },
+        "host_route": route,
+        "runs": [
+            {
+                "key": key,
+                "date": "2026-12-19",
+                "build_digest": "a" * 64,
+                "host_route": route,
+                "result": "verified" if index == 0 else "failed",
+                "checkpoint_reached": index == 0,
+                "observed": "Named checkpoint reached.",
+            }
+            for index, key in enumerate(keys)
+        ],
+    }
 
 
 class CommittedManifestTests(unittest.TestCase):
@@ -245,6 +282,150 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summary["titles"]["pass"], 0)
         self.assertEqual(summary["titles"]["structural_only"], 1)
         self.assertEqual(summary["results"][0]["result"], "structural-only")
+
+
+class OwnerResultsTests(unittest.TestCase):
+    def setUp(self):
+        self.batch = MANIFEST_TOOL.load_batch(MANIFEST, CATALOG)
+
+    def test_committed_pending_template_validates(self):
+        document = MANIFEST_TOOL.load_owner(OWNER)
+        self.assertEqual(document["schema"], OWNER_SCHEMA)
+        self.assertEqual(document["batch"], "batch-1")
+        self.assertEqual(document["status"], "pending")
+        self.assertIsNone(document["build"])
+        self.assertIsNone(document["host_route"])
+        self.assertEqual(document["runs"], [])
+        self.assertEqual(
+            MANIFEST_TOOL.validate_owner(document, self.batch), document)
+
+    def test_pending_template_is_canonical_json(self):
+        expected = json.dumps(read_owner(), indent=2, sort_keys=True) + "\n"
+        self.assertEqual(OWNER.read_bytes(), expected.encode("utf-8"))
+
+    def test_pending_template_carries_no_private_path(self):
+        raw = OWNER.read_bytes()
+        self.assertLess(len(raw), 1024 * 1024)
+        text = raw.decode("ascii")
+        for prefix in ("/" + "Users/", "/" + "home/"):
+            self.assertNotIn(prefix, text)
+
+    def test_complete_file_requires_one_row_per_manifest_key(self):
+        document = complete_owner(self.batch)
+        MANIFEST_TOOL.validate_owner(document, self.batch)
+        missing = document["runs"].pop(0)["key"]
+        with self.assertRaises(MANIFEST_TOOL.Refusal) as caught:
+            MANIFEST_TOOL.validate_owner(document, self.batch)
+        self.assertIn(missing, str(caught.exception))
+
+    def test_owner_refusals_name_the_key(self):
+        private_probe = "/" + "Users/" + "owner/capture.png"
+        cases = (
+            ("unknown key",
+             lambda document: document["runs"].append(
+                 dict(document["runs"][0], key="not-in-batch")),
+             "not-in-batch"),
+            ("duplicate key",
+             lambda document: document["runs"].append(dict(document["runs"][0])),
+             "videocart-2"),
+            ("bad date",
+             lambda document: document["runs"][0].update(date="19/12/2026"),
+             "videocart-2"),
+            ("bad build digest",
+             lambda document: document["runs"][0].update(build_digest="abc"),
+             "videocart-2"),
+            ("non-generic host route",
+             lambda document: document["runs"][0].update(host_route="owner@laptop"),
+             "videocart-2"),
+            ("private path",
+             lambda document: document["runs"][0].update(observed=private_probe),
+             "videocart-2"),
+            ("path observation",
+             lambda document: document["runs"][0].update(observed="/tmp/capture.png"),
+             "videocart-2"),
+            ("bad result",
+             lambda document: document["runs"][0].update(result="pass"),
+             "videocart-2"),
+            ("missing checkpoint flag",
+             lambda document: document["runs"][0].pop("checkpoint_reached"),
+             "videocart-2"),
+            ("empty observation",
+             lambda document: document["runs"][0].update(observed="  "),
+             "videocart-2"),
+        )
+        for name, mutate, token in cases:
+            with self.subTest(name):
+                document = complete_owner(self.batch)
+                mutate(document)
+                with self.assertRaises(MANIFEST_TOOL.Refusal) as caught:
+                    MANIFEST_TOOL.validate_owner(document, self.batch)
+                self.assertIn(token, str(caught.exception))
+
+    def test_document_faults_are_refused(self):
+        cases = (
+            ("wrong schema", lambda document: document.update(schema="nope")),
+            ("wrong batch", lambda document: document.update(batch="batch-9")),
+            ("pending with a build",
+             lambda document: document.update(status="pending")),
+            ("complete without a build",
+             lambda document: document.update(build=None)),
+        )
+        for name, mutate in cases:
+            with self.subTest(name):
+                document = complete_owner(self.batch)
+                mutate(document)
+                with self.assertRaises(MANIFEST_TOOL.Refusal):
+                    MANIFEST_TOOL.validate_owner(document, self.batch)
+
+
+class ClaimsTests(unittest.TestCase):
+    def setUp(self):
+        self.batch = MANIFEST_TOOL.load_batch(MANIFEST, CATALOG)
+        self.catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+
+    def test_pending_template_counts_nothing_as_owner_verified(self):
+        owner = MANIFEST_TOOL.load_owner(OWNER)
+        MANIFEST_TOOL.validate_owner(owner, self.batch)
+        claims = MANIFEST_TOOL.compute_claims(self.catalog, self.batch, owner)
+        self.assertEqual(claims["admitted_count"], 35)
+        self.assertEqual(claims["boot_checked_count"], 4)
+        self.assertEqual(claims["structural_count"], 0)
+        self.assertEqual(claims["owner_verified_count"], 0)
+        self.assertIsNone(claims["build_digest"])
+        self.assertEqual(len(claims["rows"]), 4)
+        self.assertFalse({"total", "supported", "playable", "work"} & set(claims))
+
+    def test_only_verified_runs_count_as_owner_verified(self):
+        owner = complete_owner(self.batch)
+        MANIFEST_TOOL.validate_owner(owner, self.batch)
+        claims = MANIFEST_TOOL.compute_claims(self.catalog, self.batch, owner)
+        self.assertEqual(claims["owner_verified_count"], 1)
+        self.assertEqual(claims["build_digest"], "a" * 64)
+        verified = [row["key"] for row in claims["rows"] if row["owner_verified"]]
+        self.assertEqual(verified, ["videocart-2"])
+
+    def test_claims_are_separate_with_no_blended_total(self):
+        owner = complete_owner(self.batch)
+        claims = MANIFEST_TOOL.compute_claims(self.catalog, self.batch, owner)
+        for name in ("admitted_count", "boot_checked_count",
+                     "structural_count", "owner_verified_count"):
+            self.assertIn(name, claims)
+        self.assertNotIn("total", claims)
+        self.assertNotIn("supported", claims)
+        self.assertNotIn("playable", claims)
+        self.assertNotIn("work", claims)
+
+
+class RendererTests(unittest.TestCase):
+    def test_check_is_clean_against_the_committed_tree(self):
+        completed = subprocess.run(
+            [sys.executable, "-B", str(RENDERER), "--check"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
 
 
 if __name__ == "__main__":

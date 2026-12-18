@@ -19,6 +19,7 @@ Exit status: 0 pass, 1 failure.
 
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -42,14 +43,62 @@ ADMISSION_RULE = 'slot == "std"'
 
 BEGIN_MARKER = "<!-- BEGIN GENERATED: channel-f-identities -->"
 END_MARKER = "<!-- END GENERATED: channel-f-identities -->"
+BEGIN_REPLAY_MARKER = "<!-- BEGIN GENERATED: channel-f-replay-evidence -->"
+END_REPLAY_MARKER = "<!-- END GENERATED: channel-f-replay-evidence -->"
 
-STALE_PHRASES = ("accepts four", "admits four", "three standard cartridges")
+STALE_PHRASES = (
+    "accepts four",
+    "admits four",
+    "three standard cartridges",
+    "three-title",
+    "three titles",
+)
 PROSE_FILES = (
     "README.md",
     "docs/steam-deck.md",
     "docs/maintainer-workflow.md",
     "docs/channel-f-ntsc.md",
 )
+BLENDED_FILES = PROSE_FILES + ("catalog/README.md",)
+
+# A count presented as one supported, playable or working total. Each pattern
+# requires an explicit numeric count, so prose that names the prohibition (for
+# example ``catalog/README.md``) does not match.
+BLENDED = (
+    r"\b\d+\s+(?:games?|titles?)\s+(?:are\s+)?supported\b",
+    r"\bsupports?\s+\d+\s+(?:games?|titles?)\b",
+    r"\b\d+\s+(?:games?|titles?)\s+(?:are\s+)?playable\b",
+    r"\b\d+\s+(?:games?|titles?)\s+work\b",
+)
+
+EVIDENCE_LINES = (
+    "Admitted: 35 standard ROM-only identities.",
+    "Boot-checked: 4 titles in batch 1.",
+    "Owner-verified: ",
+    "| Title |",
+    "| Length |",
+    "| CRC-32 |",
+    "| Admitted |",
+    "| Boot-checked |",
+    "| Owner-verified |",
+)
+
+
+def blended_match(text):
+    """True when a text presents a blended supported/playable/work total."""
+    return any(re.search(pattern, text) for pattern in BLENDED)
+
+
+def evidence_faults(name, text):
+    """Return the faults in one file's replay-evidence region."""
+    if text.count(BEGIN_REPLAY_MARKER) != 1 or text.count(END_REPLAY_MARKER) != 1:
+        return [f"{name}: expected exactly one replay-evidence marker pair"]
+    region = text.split(BEGIN_REPLAY_MARKER)[1].split(END_REPLAY_MARKER)[0]
+    faults = [f"{name}: missing {expected!r}" for expected in EVIDENCE_LINES
+              if expected not in region]
+    if blended_match(region):
+        faults.append(f"{name}: blended total in the replay-evidence region")
+    return faults
 
 
 def load_tool(filename, name):
@@ -323,6 +372,9 @@ class CatalogDriftTest(unittest.TestCase):
         texts = {
             name: (ROOT / name).read_text(encoding="utf-8") for name in PROSE_FILES
         }
+        blended_texts = {
+            name: (ROOT / name).read_text(encoding="utf-8") for name in BLENDED_FILES
+        }
         self.assertIn(
             "35 standard ROM-only identities", texts["README.md"], "README.md"
         )
@@ -336,12 +388,25 @@ class CatalogDriftTest(unittest.TestCase):
             texts["docs/maintainer-workflow.md"],
             "docs/maintainer-workflow.md",
         )
+        for state in ("admitted", "boot-checked", "owner-verified"):
+            self.assertIn(state, texts["README.md"].lower(), "README.md")
 
         for name, text in texts.items():
             for stale in STALE_PHRASES:
                 self.assertNotIn(stale, text, name)
             self.assertNotRegex(text, r"\b\d+\s+games?\s+supported\b", name)
             self.assertNotIn("games supported", text, name)
+
+        for name, text in blended_texts.items():
+            self.assertFalse(blended_match(text), f"{name}: blended total")
+
+        self.assertEqual(evidence_faults("README.md", texts["README.md"]), [],
+                         "README.md")
+        self.assertEqual(
+            evidence_faults("docs/channel-f-ntsc.md", texts["docs/channel-f-ntsc.md"]),
+            [],
+            "docs/channel-f-ntsc.md",
+        )
 
         ntsc = texts["docs/channel-f-ntsc.md"]
         self.assertEqual(ntsc.count(BEGIN_MARKER), 1, "docs/channel-f-ntsc.md")
@@ -354,6 +419,33 @@ class CatalogDriftTest(unittest.TestCase):
             region,
             "docs/channel-f-ntsc.md",
         )
+
+    def test_blended_patterns_reject_and_accept_the_claim_ladder(self):
+        for sample in (
+            "35 games supported",
+            "supports 35 games",
+            "35 games playable",
+            "35 games work",
+        ):
+            self.assertTrue(blended_match(sample), sample)
+        for sample in (
+            "35 standard ROM-only identities",
+            "4 titles boot-checked",
+            "Owner-verified: 0 titles (batch 1 pending).",
+        ):
+            self.assertFalse(blended_match(sample), sample)
+
+    def test_evidence_guard_rejects_a_dropped_column_and_a_blended_total(self):
+        text = DOCS.read_text(encoding="utf-8")
+        self.assertEqual(evidence_faults("committed", text), [], "committed docs")
+        dropped = text.replace("| Owner-verified |", "", 1)
+        self.assertTrue(evidence_faults("dropped", dropped), "dropped column")
+        blended = text.replace(
+            "Owner-verified: 0 titles",
+            "35 games playable. Owner-verified: 0 titles",
+            1,
+        )
+        self.assertTrue(evidence_faults("blended", blended), "blended total")
 
 
 if __name__ == "__main__":
