@@ -1677,10 +1677,12 @@ static int ik_state_validate_payload(const uint8_t *payload,
 #undef XB
 
     /* The _Static_assert above (IK_STATE_FIELD_LIST plus the two audio
-     * groups equals IK_MACHINE_STATE_PAYLOAD_SIZE) owns this invariant, so
-     * the comparison can never fail today. Keep it as a redundant safety net:
-     * it costs one compare and still catches a future field-list edit that
-     * slips past the static assert, without weakening the runtime check. */
+     * groups equals IK_MACHINE_STATE_PAYLOAD_SIZE) owns this invariant: the
+     * assert sums the exact `bytes` values the walk advances by, so no
+     * field-list edit can preserve the sum yet make this comparison fail.
+     * The compare is therefore provably redundant today; it is retained
+     * deliberately as a cheap safety net for changes that bypass the field
+     * list entirely. */
     return offset == IK_MACHINE_STATE_PAYLOAD_SIZE;
 }
 
