@@ -1545,6 +1545,256 @@ cleanup:
     return ok;
 }
 
+/* The four identities the hand table carried before the catalog. They stay as
+ * explicit exclusions so the load-path witnesses are never one of them. */
+static int is_legacy_identity(size_t size, uint32_t crc32)
+{
+    return (size == 2048u && (crc32 == UINT32_C(0xff4768b0) ||
+                              crc32 == UINT32_C(0x1570934b))) ||
+           (size == 3072u && crc32 == UINT32_C(0x65fdfe49)) ||
+           (size == 4096u && crc32 == UINT32_C(0xa1ae99be));
+}
+
+static uint32_t crc_update(uint32_t crc, const uint8_t *data, size_t size)
+{
+    size_t i;
+    unsigned bit;
+    for (i = 0u; i < size; ++i) {
+        crc ^= data[i];
+        for (bit = 0u; bit < 8u; ++bit) {
+            uint32_t mask = (uint32_t)-(int32_t)(crc & 1u);
+            crc = (crc >> 1u) ^ (UINT32_C(0xedb88320) & mask);
+        }
+    }
+    return crc;
+}
+
+static uint32_t crc_with_tail(const uint8_t *prefix, size_t prefix_size, uint32_t word)
+{
+    uint8_t tail[4];
+    uint32_t crc = UINT32_C(0xffffffff);
+    tail[0] = (uint8_t)(word & 0xffu);
+    tail[1] = (uint8_t)((word >> 8u) & 0xffu);
+    tail[2] = (uint8_t)((word >> 16u) & 0xffu);
+    tail[3] = (uint8_t)((word >> 24u) & 0xffu);
+    crc = crc_update(crc, prefix, prefix_size);
+    crc = crc_update(crc, tail, sizeof(tail));
+    return ~crc;
+}
+
+/* GF(2) solve for the final four bytes so the image hashes to the catalog
+ * tuple. The filler is 0x2b, which is not a recognized container magic. */
+static int forge_crc(uint8_t *image, size_t size, uint32_t target)
+{
+    uint32_t base;
+    uint32_t columns[32];
+    uint32_t basis_value[32] = {0u};
+    uint32_t basis_mask[32] = {0u};
+    int basis_set[32] = {0};
+    uint32_t want;
+    uint32_t word = 0u;
+    unsigned bit;
+
+    if (size < 4u) return 0;
+    memset(image, 0x2b, size);
+    base = crc_with_tail(image, size - 4u, 0u);
+    for (bit = 0u; bit < 32u; ++bit) {
+        columns[bit] = crc_with_tail(image, size - 4u, (uint32_t)1u << bit) ^ base;
+    }
+    for (bit = 0u; bit < 32u; ++bit) {
+        uint32_t column = columns[bit];
+        uint32_t mask = (uint32_t)1u << bit;
+        while (column != 0u) {
+            unsigned top = 31u;
+            while ((column & ((uint32_t)1u << top)) == 0u) --top;
+            if (!basis_set[top]) {
+                basis_value[top] = column;
+                basis_mask[top] = mask;
+                basis_set[top] = 1;
+                break;
+            }
+            column ^= basis_value[top];
+            mask ^= basis_mask[top];
+        }
+    }
+    want = target ^ base;
+    while (want != 0u) {
+        unsigned top = 31u;
+        while ((want & ((uint32_t)1u << top)) == 0u) --top;
+        if (!basis_set[top]) return 0;
+        want ^= basis_value[top];
+        word ^= basis_mask[top];
+    }
+    image[size - 4u] = (uint8_t)(word & 0xffu);
+    image[size - 3u] = (uint8_t)((word >> 8u) & 0xffu);
+    image[size - 2u] = (uint8_t)((word >> 16u) & 0xffu);
+    image[size - 1u] = (uint8_t)((word >> 24u) & 0xffu);
+    return ik_cf_crc32(image, size) == target;
+}
+
+/* Two non-legacy standard identities, distinct in size where the catalog
+ * allows it, selected by tuple rather than by row index. */
+static int select_admitted_pair(const ik_cf_identity **first,
+                                const ik_cf_identity **second)
+{
+    size_t i;
+    *first = NULL;
+    *second = NULL;
+    for (i = 0u; i < IK_CF_STANDARD_CART_COUNT; ++i) {
+        const ik_cf_identity *entry = &ik_cf_standard_carts[i];
+        if (is_legacy_identity(entry->size, entry->crc32)) continue;
+        if (*first == NULL) {
+            *first = entry;
+        } else if (entry->size != (*first)->size) {
+            *second = entry;
+            break;
+        }
+    }
+    return *first != NULL && *second != NULL;
+}
+
+static void synthetic_name(char *name, size_t capacity, size_t size, uint32_t crc32)
+{
+    (void)snprintf(name, capacity, "synthetic-%u-%08x.bin",
+                   (unsigned)size, (unsigned)crc32);
+}
+
+static int run_catalog_load_path(const char *module_path, const char *directory)
+{
+    const ik_cf_identity *first = NULL;
+    const ik_cf_identity *second = NULL;
+    uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t *first_image = NULL;
+    uint8_t *second_image = NULL;
+    char first_name[64];
+    char second_name[64];
+    module_handle module = NULL;
+    core_api api;
+    struct retro_game_info first_game;
+    struct retro_game_info second_game;
+    size_t i;
+    int initialized = 0;
+    int ok = 0;
+
+    if (!select_admitted_pair(&first, &second)) {
+        return fail("catalog load path could not select two non-legacy admitted identities");
+    }
+    make_no_content_pair(psu1, psu2);
+    if (!write_file(directory, "sl31253.rom", psu1, sizeof(psu1)) ||
+        !write_file(directory, "sl31254.rom", psu2, sizeof(psu2))) {
+        return fail("catalog load path could not write the generated firmware pair");
+    }
+    first_image = (uint8_t *)malloc(first->size);
+    second_image = (uint8_t *)malloc(second->size);
+    if (first_image == NULL || second_image == NULL) {
+        (void)fail("catalog load path could not allocate forged images");
+        goto cleanup;
+    }
+    if (!forge_crc(first_image, first->size, first->crc32) ||
+        !forge_crc(second_image, second->size, second->crc32)) {
+        (void)fail("catalog load path could not forge a catalog CRC");
+        goto cleanup;
+    }
+    synthetic_name(first_name, sizeof(first_name), first->size, first->crc32);
+    synthetic_name(second_name, sizeof(second_name), second->size, second->crc32);
+    if (!write_file(directory, first_name, first_image, first->size) ||
+        !write_file(directory, second_name, second_image, second->size)) {
+        (void)fail("catalog load path could not write the forged images");
+        goto cleanup;
+    }
+
+    module = open_module(module_path);
+    if (module == NULL || !load_channel_api(module, &api)) {
+        (void)fail("catalog load path module could not be loaded");
+        goto cleanup;
+    }
+    LOAD_SYMBOL(module, "retro_serialize_size", api.serialize_size);
+    LOAD_SYMBOL(module, "retro_serialize", api.serialize);
+    LOAD_SYMBOL(module, "retro_unserialize", api.unserialize);
+    memset(&frontend, 0, sizeof(frontend));
+    if (!prepare_channel_frontend(directory, &api)) {
+        (void)fail("catalog load path frontend did not accept Start Core support");
+        goto cleanup;
+    }
+    initialized = 1;
+
+    memset(&first_game, 0, sizeof(first_game));
+    first_game.path = first_name;
+    first_game.data = first_image;
+    first_game.size = first->size;
+    if (!api.load(&first_game)) {
+        (void)fail("newly admitted identity did not load through retro_load_game");
+        goto cleanup;
+    }
+    clear_capture(false);
+    api.run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+        (void)fail("newly admitted identity did not present one picture and one audio batch");
+        goto cleanup;
+    }
+
+    memset(&second_game, 0, sizeof(second_game));
+    second_game.path = second_name;
+    second_game.data = second_image;
+    second_game.size = second->size;
+    if (!api.load(&second_game)) {
+        (void)fail("second newly admitted identity did not load through retro_load_game");
+        goto cleanup;
+    }
+    clear_capture(false);
+    api.run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+        (void)fail("second newly admitted identity did not present one picture and one audio batch");
+        goto cleanup;
+    }
+
+    for (i = 0u; i < IK_CF_NONSTANDARD_CART_COUNT; ++i) {
+        const ik_cf_identity *entry = &ik_cf_nonstandard_carts[i];
+        const char *reason = ik_cf_identity_board_reason(entry->size, entry->crc32);
+        uint8_t *image = (uint8_t *)malloc(entry->size);
+        char name[64];
+        struct retro_game_info game;
+        if (image == NULL) {
+            (void)fail("catalog load path could not allocate a non-standard witness");
+            goto cleanup;
+        }
+        if (!forge_crc(image, entry->size, entry->crc32)) {
+            free(image);
+            (void)fail("catalog load path could not forge a non-standard CRC");
+            goto cleanup;
+        }
+        synthetic_name(name, sizeof(name), entry->size, entry->crc32);
+        if (!write_file(directory, name, image, entry->size)) {
+            free(image);
+            (void)fail("catalog load path could not write a non-standard witness");
+            goto cleanup;
+        }
+        memset(&game, 0, sizeof(game));
+        game.path = name;
+        game.data = image;
+        game.size = entry->size;
+        frontend.last_log[0] = '\0';
+        if (api.load(&game) ||
+            strstr(frontend.last_log, "cart uses a RAM or banked board") == NULL ||
+            reason == NULL || strstr(frontend.last_log, reason) == NULL) {
+            fprintf(stderr, "%s: expected a board refusal, observed %s\n",
+                    entry->name, frontend.last_log);
+            free(image);
+            (void)fail("non-standard identity was not refused with its board reason");
+            goto cleanup;
+        }
+        free(image);
+    }
+    ok = 1;
+cleanup:
+    free(first_image);
+    free(second_image);
+    if (initialized) api.deinit();
+    if (module != NULL) close_module(module);
+    return ok;
+}
+
 static int check_state_contract(core_api *api, const uint8_t *image)
 {
     static uint8_t state[IK_MACHINE_STATE_SIZE];
@@ -1987,6 +2237,15 @@ int main(int argc, char **argv)
             return 0;
         }
         puts("not ok 1 - deterministic latency contract: one video and one exact audio batch per run, pinned callback order, and frame-index input response");
+        return 1;
+    }
+    if (argc == 4 && strcmp(argv[1], "--catalog-load-path") == 0) {
+        int passed = run_catalog_load_path(argv[2], argv[3]);
+        if (passed) {
+            puts("ok 1 - catalog admission, forged-image refusals and state behavior");
+            return 0;
+        }
+        puts("not ok 1 - catalog admission, forged-image refusals and state behavior");
         return 1;
     }
     if (argc != 3 || !read_fixture(argv[2], image)) {

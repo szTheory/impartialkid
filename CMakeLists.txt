@@ -303,6 +303,13 @@ if(BUILD_TESTING)
         DEPENDS "latency_contract"
         TIMEOUT 180)
 
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/catalog-load-path")
+    add_test(NAME catalog_load_path
+        COMMAND libretro_abi --catalog-load-path
+            "$<TARGET_FILE:impartialkid_libretro_test>"
+            "${CMAKE_CURRENT_BINARY_DIR}/tests/catalog-load-path")
+    set_tests_properties(catalog_load_path PROPERTIES TIMEOUT 180)
+
     # Empty-catalog-table mutant: the generated standard count macro is
     # rewritten to 0u in the build tree. Both generated headers are copied into
     # the mutant directory so the quoted includes resolve to the mutant header
@@ -446,7 +453,8 @@ if(BUILD_TESTING)
         native_boot_trace retail_boot_checks machine_state
         state_fuzz state_negative_control
         latency_contract latency_negative_control
-        channel_f_catalog channel_f_catalog_drift catalog_negative_control)
+        channel_f_catalog channel_f_catalog_drift catalog_negative_control
+        catalog_load_path)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         list(APPEND IK_REQUIRED_TESTS
             libfuturo_source libfuturo_relocated libfuturo_content_contract)
