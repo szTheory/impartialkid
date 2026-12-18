@@ -221,6 +221,37 @@ if(BUILD_TESTING)
     set_tests_properties(state_negative_control PROPERTIES
         DEPENDS "machine_state")
 
+    # One-run input delay mutant: the real core.c is rewritten into the build
+    # tree so the diagnostic input arrives one run late. The IKD1 guest samples
+    # input only in its first frame, so the frame-index assertion must fail.
+    set(IK_LATENCY_MUTANT_DIR "${CMAKE_CURRENT_BINARY_DIR}/latency-negative-control")
+    set(IK_LATENCY_MUTANT_SOURCE "${IK_LATENCY_MUTANT_DIR}/core.c")
+    add_custom_command(
+        OUTPUT "${IK_LATENCY_MUTANT_SOURCE}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro/core.c"
+            "-DMUTANT_SOURCE=${IK_LATENCY_MUTANT_SOURCE}"
+            -DTRANSFORM_ONLY=ON
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/latency_negative_control.cmake"
+        DEPENDS src/host/libretro/core.c tests/latency_negative_control.cmake
+        COMMENT "Generating the one-run-delayed input mutant"
+        VERBATIM
+    )
+    add_library(impartialkid_libretro_latency_mutant SHARED
+        "${IK_LATENCY_MUTANT_SOURCE}")
+    target_include_directories(impartialkid_libretro_latency_mutant PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libretro")
+    target_compile_definitions(impartialkid_libretro_latency_mutant PRIVATE
+        IK_CHANNEL_F_TEST_IDENTITIES=1)
+    target_link_libraries(impartialkid_libretro_latency_mutant PRIVATE
+        impartialkid_machine)
+    set_target_properties(impartialkid_libretro_latency_mutant PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "impartialkid_libretro_latency_mutant")
+    ik_enable_warnings(impartialkid_libretro_latency_mutant)
+
     add_test(NAME libretro_abi
         COMMAND libretro_abi "$<TARGET_FILE:impartialkid_libretro>" "${IK_FIXTURE}")
     set_tests_properties(libretro_abi PROPERTIES TIMEOUT 120)
@@ -247,6 +278,19 @@ if(BUILD_TESTING)
             "${IK_FIXTURE}"
             "${CMAKE_CURRENT_BINARY_DIR}/tests/latency-contract")
     set_tests_properties(latency_contract PROPERTIES TIMEOUT 180)
+
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/latency-negative-control")
+    add_test(NAME latency_negative_control
+        COMMAND "${CMAKE_COMMAND}"
+            "-DHARNESS=$<TARGET_FILE:libretro_abi>"
+            "-DPRODUCTION_MODULE=$<TARGET_FILE:impartialkid_libretro_test>"
+            "-DMUTANT_MODULE=$<TARGET_FILE:impartialkid_libretro_latency_mutant>"
+            "-DFIXTURE=${IK_FIXTURE}"
+            "-DTEST_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/tests/latency-negative-control"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/latency_negative_control.cmake")
+    set_tests_properties(latency_negative_control PROPERTIES
+        DEPENDS "latency_contract"
+        TIMEOUT 180)
 
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         add_executable(libfuturo_source tests/libfuturo_consumer/main.c)
