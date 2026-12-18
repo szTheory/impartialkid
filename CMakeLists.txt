@@ -383,7 +383,8 @@ if(BUILD_TESTING)
         machine_rule_negative_control libretro_abi channel_f_no_content
         production_media_refusal staged_diagnostic setup_steam_deck promote_rehearsal
         native_boot_trace retail_boot_checks machine_state
-        state_fuzz state_negative_control)
+        state_fuzz state_negative_control
+        latency_contract latency_negative_control)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         list(APPEND IK_REQUIRED_TESTS
             libfuturo_source libfuturo_relocated libfuturo_content_contract)
