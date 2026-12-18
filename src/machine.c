@@ -14,6 +14,9 @@
 #define IK_CHANNEL_F_AUDIO_CLOCK_NUMERATOR UINT64_C(96000)
 #define IK_CHANNEL_F_TONE_CYCLE_PHI UINT64_C(14560)
 #define IK_CHANNEL_F_TONE_DECAY_PHI UINT64_C(89489)
+/* Diagnostic-profile frame-audio denominator. The loader's validation bound
+ * and complete_frame_audio's sample computation must use the same value. */
+#define IK_DIAGNOSTIC_FRAME_AUDIO_DENOMINATOR UINT64_C(60000)
 
 struct ik_machine {
     ik_allocator allocator;
@@ -870,7 +873,7 @@ static void finish_instruction(ik_machine *machine, uint32_t cycles)
 static void complete_frame_audio(ik_machine *machine)
 {
     uint64_t denominator = machine->original_profile ?
-        IK_CHANNEL_F_CPU_CLOCK_NUMERATOR : UINT64_C(60000);
+        IK_CHANNEL_F_CPU_CLOCK_NUMERATOR : IK_DIAGNOSTIC_FRAME_AUDIO_DENOMINATOR;
     uint64_t samples_per_frame_numerator = machine->original_profile ?
         IK_CHANNEL_F_AUDIO_CLOCK_NUMERATOR * IK_CHANNEL_F_FRAME_CYCLES :
         UINT64_C(48000) * UINT64_C(1001);
@@ -1359,8 +1362,8 @@ static const uint8_t ik_state_magic[8] = {
 
 static int ik_state_clock_phase_ok(const ik_machine *machine, uint64_t value)
 {
-    return value < (machine->original_profile ? UINT64_C(3579545)
-                                              : UINT64_C(2000000));
+    return value < (machine->original_profile ? IK_CHANNEL_F_CPU_CLOCK_NUMERATOR
+                                              : IK_AUDIO_CLOCK_DENOMINATOR);
 }
 
 static int ik_state_frame_remainder_ok(const ik_machine *machine,
@@ -1369,8 +1372,8 @@ static int ik_state_frame_remainder_ok(const ik_machine *machine,
     /* The diagnostic bound must stay below 60000: a crafted remainder in
      * 60000..1999999 would let the next frame compute up to 834 samples and
      * write past pending_audio's 801 entries. */
-    return value < (machine->original_profile ? UINT64_C(3579545)
-                                              : UINT64_C(60000));
+    return value < (machine->original_profile ? IK_CHANNEL_F_CPU_CLOCK_NUMERATOR
+                                              : IK_DIAGNOSTIC_FRAME_AUDIO_DENOMINATOR);
 }
 
 /* One ordered field list drives encode, decode and validation. It is split
@@ -1402,12 +1405,12 @@ static int ik_state_frame_remainder_ok(const ik_machine *machine,
     XS(int, tone_enabled, 1u, value <= 1u, (uint64_t)machine->tone_enabled) \
     XS(uint8_t, tone_selector, 1u, value <= 3u, \
        (uint64_t)machine->tone_selector) \
-    XS(uint16_t, channel_f_tone_phase, 2u, value < 14560u, \
+    XS(uint16_t, channel_f_tone_phase, 2u, value < IK_CHANNEL_F_TONE_CYCLE_PHI, \
        (uint64_t)machine->channel_f_tone_phase) \
-    XS(uint64_t, tone_envelope_remaining, 8u, value <= 89489u, machine->tone_envelope_remaining) \
-    XS(uint64_t, frame_phase_scaled, 8u, value < 100100u, \
+    XS(uint64_t, tone_envelope_remaining, 8u, value <= IK_CHANNEL_F_TONE_DECAY_PHI, machine->tone_envelope_remaining) \
+    XS(uint64_t, frame_phase_scaled, 8u, value < IK_FRAME_CLOCKS_SCALED, \
        machine->frame_phase_scaled) \
-    XS(uint64_t, channel_f_frame_cycles, 8u, value < 29568u, \
+    XS(uint64_t, channel_f_frame_cycles, 8u, value < IK_CHANNEL_F_FRAME_CYCLES, \
        machine->channel_f_frame_cycles) \
     XS(uint64_t, audio_clock_phase, 8u, \
        ik_state_clock_phase_ok(machine, value), machine->audio_clock_phase) \
