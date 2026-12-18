@@ -1801,9 +1801,9 @@ int main(int argc, char **argv)
         puts("not ok 7 - state size is 0 before media and save and load require a cold reset");
         failed = 1;
     }
-    if (ik_status_name(IK_STATUS_STATE_FORMAT)[0] == (char)'s' &&
-        ik_status_name(IK_STATUS_STATE_MEDIA)[0] == (char)'s' &&
-        ik_status_name(IK_STATUS_STATE_CORRUPT)[0] == (char)'s') {
+    if (strcmp(ik_status_name(IK_STATUS_STATE_FORMAT), "state_format") == 0 &&
+        strcmp(ik_status_name(IK_STATUS_STATE_MEDIA), "state_media") == 0 &&
+        strcmp(ik_status_name(IK_STATUS_STATE_CORRUPT), "state_corrupt") == 0) {
         puts("ok 8 - the append-only state statuses have distinct names");
     } else {
         puts("not ok 8 - the append-only state statuses have distinct names");
