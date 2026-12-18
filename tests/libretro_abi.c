@@ -1127,12 +1127,25 @@ static int check_diagnostic_guest_stop(core_api *api, const uint8_t *image)
     return 1;
 }
 
-static int check_state_contract(core_api *api)
+static int check_state_contract(core_api *api, const uint8_t *image)
 {
     static uint8_t state[IK_MACHINE_STATE_SIZE];
+    static uint8_t padded[IK_MACHINE_STATE_SIZE + 64u];
+    static uint8_t snapshot[IK_MACHINE_STATE_SIZE + 64u];
+    static uint8_t before[IK_MACHINE_STATE_SIZE];
+    static uint8_t after[IK_MACHINE_STATE_SIZE];
+    static uint8_t corrupt[IK_MACHINE_STATE_SIZE];
+    static uint8_t saved_first[IK_MACHINE_STATE_SIZE];
+    static uint8_t other_image[FIXTURE_SIZE];
     static uint32_t expected_pixels[FRAME_PIXELS];
     static int16_t expected_audio[STEREO_SAMPLES];
     static size_t expected_frames;
+    static uint32_t padded_pixels[FRAME_PIXELS];
+    static int16_t padded_audio[STEREO_SAMPLES];
+    static size_t padded_frames;
+    struct retro_game_info other_game;
+    unsigned logs;
+    size_t index;
 
     if (api->serialize_size() != IK_MACHINE_STATE_SIZE) {
         return fail("serialize size was not the native state size while content was loaded");
@@ -1170,6 +1183,121 @@ static int check_state_contract(core_api *api)
     api->reset();
     if (api->serialize_size() != IK_MACHINE_STATE_SIZE) {
         return fail("serialize size changed across a reset");
+    }
+
+    /* Padded save: the adapter owns the tail beyond the native state. Save a
+     * fresh state first, because the Task 1 state predates the reset and its
+     * reference frame. */
+    if (!api->serialize(state, sizeof(state))) {
+        return fail("padded-save reference state save was refused");
+    }
+    memset(padded, 0xa5, sizeof(padded));
+    if (!api->serialize(padded, sizeof(padded))) {
+        return fail("save into a larger caller buffer was refused");
+    }
+    if (memcmp(padded, state, IK_MACHINE_STATE_SIZE) != 0) {
+        return fail("padded save did not write the exact state bytes");
+    }
+    for (index = IK_MACHINE_STATE_SIZE; index < sizeof(padded); ++index) {
+        if (padded[index] != 0u) {
+            return fail("padded save did not zero the tail beyond the state size");
+        }
+    }
+    clear_capture(false);
+    api->run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+        return fail("padded-save next frame did not present one picture and one audio batch");
+    }
+    memcpy(padded_pixels, frontend.pixels, sizeof(padded_pixels));
+    memcpy(padded_audio, frontend.stereo, sizeof(padded_audio));
+    padded_frames = frontend.audio_frames;
+
+    /* Short and NULL saves are refused before the native call and must not
+     * touch the caller buffer. */
+    memcpy(snapshot, padded, sizeof(snapshot));
+    logs = frontend.log_count;
+    if (api->serialize(padded, IK_MACHINE_STATE_SIZE - 1u) ||
+        frontend.log_count != logs + 1u ||
+        strstr(frontend.last_log, "invalid_argument") == NULL ||
+        memcmp(padded, snapshot, sizeof(snapshot)) != 0) {
+        return fail("short state save was not refused without touching the caller buffer");
+    }
+    logs = frontend.log_count;
+    if (api->serialize(NULL, 0u) ||
+        frontend.log_count != logs + 1u ||
+        strstr(frontend.last_log, "invalid_argument") == NULL) {
+        return fail("NULL state save was not refused with exactly one diagnostic");
+    }
+
+    /* A padded tail is accepted on load and ignored. */
+    memcpy(padded, state, IK_MACHINE_STATE_SIZE);
+    memset(padded + IK_MACHINE_STATE_SIZE, 0x5a,
+           sizeof(padded) - IK_MACHINE_STATE_SIZE);
+    if (!api->unserialize(padded, sizeof(padded))) {
+        return fail("padded state load was refused");
+    }
+    clear_capture(false);
+    api->run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+        frontend.audio_frames != padded_frames ||
+        memcmp(frontend.pixels, padded_pixels, sizeof(padded_pixels)) != 0 ||
+        memcmp(frontend.stereo, padded_audio, sizeof(padded_audio)) != 0) {
+        return fail("padded state load did not reproduce the saved moment's next frame");
+    }
+
+    /* A damaged state is refused, logged once, and leaves the machine
+     * byte-identical and running. */
+    memcpy(corrupt, state, sizeof(corrupt));
+    corrupt[IK_MACHINE_STATE_SIZE - 1u] ^= 0x01u;
+    if (!api->serialize(before, sizeof(before))) {
+        return fail("corrupt-refusal before-state save was refused");
+    }
+    logs = frontend.log_count;
+    if (api->unserialize(corrupt, IK_MACHINE_STATE_SIZE) ||
+        frontend.log_count != logs + 1u ||
+        strstr(frontend.last_log, "state_corrupt") == NULL) {
+        return fail("corrupt state was not refused with exactly one named diagnostic");
+    }
+    if (!api->serialize(after, sizeof(after)) ||
+        memcmp(before, after, sizeof(before)) != 0) {
+        return fail("corrupt state refusal changed the running machine");
+    }
+    clear_capture(false);
+    api->run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+        return fail("machine did not keep running after a corrupt state refusal");
+    }
+
+    /* A state from different media is refused the same way. */
+    if (!api->serialize(saved_first, sizeof(saved_first))) {
+        return fail("wrong-media reference state save was refused");
+    }
+    memcpy(other_image, image, sizeof(other_image));
+    other_image[FIXTURE_SIZE - 1u] ^= 0x01u;
+    memset(&other_game, 0, sizeof(other_game));
+    other_game.path = "wrong-media.ikd";
+    other_game.data = other_image;
+    other_game.size = sizeof(other_image);
+    if (!api->load(&other_game)) {
+        return fail("second IKD1 image for the wrong-media case did not load");
+    }
+    if (!api->serialize(before, sizeof(before))) {
+        return fail("wrong-media before-state save was refused");
+    }
+    logs = frontend.log_count;
+    if (api->unserialize(saved_first, IK_MACHINE_STATE_SIZE) ||
+        frontend.log_count != logs + 1u ||
+        strstr(frontend.last_log, "state_media") == NULL) {
+        return fail("wrong-media state was not refused with exactly one named diagnostic");
+    }
+    if (!api->serialize(after, sizeof(after)) ||
+        memcmp(before, after, sizeof(before)) != 0) {
+        return fail("wrong-media state refusal changed the running machine");
+    }
+    clear_capture(false);
+    api->run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+        return fail("machine did not keep running after a wrong-media state refusal");
     }
     return 1;
 }
@@ -1352,7 +1480,7 @@ int main(int argc, char **argv)
         goto cleanup;
     }
 
-    if (!check_state_contract(&api)) goto cleanup;
+    if (!check_state_contract(&api, image)) goto cleanup;
     if (!check_diagnostic_guest_stop(&api, image)) goto cleanup;
     game.data = image;
     if (!api.load(&game)) {
