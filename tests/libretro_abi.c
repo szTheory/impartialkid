@@ -1256,11 +1256,135 @@ static int assert_latency_run(void)
     return 1;
 }
 
+static uint64_t frame_hash(const void *bytes, size_t size)
+{
+    const uint8_t *data = (const uint8_t *)bytes;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    size_t index;
+
+    for (index = 0u; index < size; ++index) {
+        hash ^= (uint64_t)data[index];
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+/* 1-based index of the first unequal pair, or 0 when every pair matches. */
+static size_t first_differing_frame(const uint64_t *candidate,
+                                    const uint64_t *baseline, size_t frames)
+{
+    size_t index;
+
+    for (index = 0u; index < frames; ++index) {
+        if (candidate[index] != baseline[index]) {
+            return index + 1u;
+        }
+    }
+    return 0u;
+}
+
+static int capture_native_frames(const uint8_t *image, bool apply_input,
+                                 uint64_t *hashes)
+{
+    enum { FRAMES = 600, INPUT_FRAME_INDEX = 1 };
+    static uint8_t rgb[IK_VIDEO_BUFFER_SIZE];
+    ik_machine *machine = NULL;
+    ik_allocator allocator = {0};
+    ik_run_result run;
+    ik_video_info info;
+    size_t frame;
+    int ok = 0;
+
+    if (ik_machine_create(&machine, allocator) != IK_STATUS_OK) {
+        return fail("latency contract native machine creation failed");
+    }
+    if (ik_machine_load(machine, image, FIXTURE_SIZE) != IK_STATUS_OK ||
+        ik_machine_cold_reset(machine) != IK_STATUS_OK) {
+        (void)fail("latency contract native machine load or reset failed");
+        goto cleanup;
+    }
+    for (frame = 1u; frame <= (size_t)FRAMES; ++frame) {
+        uint8_t pressed = apply_input && frame >= (size_t)INPUT_FRAME_INDEX ? 1u : 0u;
+        if (ik_machine_set_input(machine, pressed) != IK_STATUS_OK ||
+            ik_machine_run(machine, UINT64_C(100000), &run) != IK_STATUS_OK ||
+            run.stop_reason != IK_STOP_FRAME || !run.frame_completed) {
+            (void)fail("latency contract native frame did not complete");
+            goto cleanup;
+        }
+        if (ik_machine_video(machine, rgb, sizeof(rgb), &info) != IK_STATUS_OK) {
+            (void)fail("latency contract native video copy failed");
+            goto cleanup;
+        }
+        hashes[frame - 1u] = frame_hash(rgb, (size_t)info.width * info.height *
+                                             (size_t)IK_VIDEO_BYTES_PER_PIXEL);
+    }
+    ok = 1;
+cleanup:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
+static int capture_libretro_frames(core_api *api, const uint8_t *image,
+                                   bool apply_input, uint64_t *hashes)
+{
+    enum { FRAMES = 600, INPUT_FRAME_INDEX = 1 };
+    struct retro_game_info game;
+    size_t frame;
+
+    memset(&game, 0, sizeof(game));
+    game.data = image;
+    game.size = FIXTURE_SIZE;
+    if (!api->load(&game)) {
+        return fail("latency contract libretro fixture reload failed");
+    }
+    api->reset();
+    for (frame = 1u; frame <= (size_t)FRAMES; ++frame) {
+        clear_capture((bool)(apply_input && frame >= (size_t)INPUT_FRAME_INDEX));
+        api->run();
+        if (frontend.callback_error != 0 || frontend.videos != 1u) {
+            return fail("latency contract libretro run did not present one video frame");
+        }
+        hashes[frame - 1u] = frame_hash(frontend.pixels,
+                                        FRAME_PIXELS * sizeof(frontend.pixels[0]));
+    }
+    return 1;
+}
+
+/* The IKD1 guest executes INS 1 once at cartridge offset 0x03a and then
+ * self-loops, so only frame 1 observes input. Both implementations apply the
+ * scripted input before run 1 and must first diverge at index 1. Only the
+ * first differing index is compared: native is RGB24, libretro XRGB8888. */
+static int check_input_response(core_api *api, const uint8_t *image)
+{
+    enum { FRAMES = 600, INPUT_FRAME_INDEX = 1 };
+    static uint64_t native_input[FRAMES];
+    static uint64_t native_baseline[FRAMES];
+    static uint64_t libretro_input[FRAMES];
+    static uint64_t libretro_baseline[FRAMES];
+    size_t native_index;
+    size_t libretro_index;
+
+    if (!capture_native_frames(image, true, native_input) ||
+        !capture_native_frames(image, false, native_baseline) ||
+        !capture_libretro_frames(api, image, true, libretro_input) ||
+        !capture_libretro_frames(api, image, false, libretro_baseline)) {
+        return 0;
+    }
+    native_index = first_differing_frame(native_input, native_baseline, (size_t)FRAMES);
+    libretro_index = first_differing_frame(libretro_input, libretro_baseline,
+                                           (size_t)FRAMES);
+    if (native_index == 0u || libretro_index == 0u ||
+        native_index != (size_t)INPUT_FRAME_INDEX ||
+        libretro_index != (size_t)INPUT_FRAME_INDEX) {
+        return fail("libretro input response frame index did not match the native trace");
+    }
+    return 1;
+}
+
 /* Deterministic, host-free latency contract: one video callback and one exact
  * audio batch per run, pinned callback order, cumulative rational accounting,
  * the stopped-guest path, and frame-index-equal input response. No clock,
- * sleep or host-FPS value is read. */
-static int run_latency_contract(const char *module_path, const char *fixture_path,
+ * sleep or host-FPS value is read. */static int run_latency_contract(const char *module_path, const char *fixture_path,
                                 const char *directory)
 {
     enum { CONTRACT_RUNS = 600 };
@@ -1356,6 +1480,8 @@ static int run_latency_contract(const char *module_path, const char *fixture_pat
         (void)fail("latency contract diagnostic run logged a guest stop");
         goto cleanup;
     }
+
+    if (!check_input_response(&api, image)) goto cleanup;
 
     /* Stopped guest: one video and one silent 801-sample batch per run, the
      * stop logged once, and no per-frame batch rule applied. */
