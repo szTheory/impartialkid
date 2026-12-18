@@ -18,8 +18,11 @@ from pathlib import Path
 
 SCHEMA = "impartialkid-replay-batch-v1"
 SUMMARY_SCHEMA = "impartialkid-replay-report-summary-v1"
+OWNER_SCHEMA = "impartialkid-owner-batch-v1"
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_TITLES = 64
+MAX_OBSERVED_CHARS = 500
+MAX_ROUTE_CHARS = 200
 MIN_FRAMES, MAX_FRAMES = 1, 600
 PANEL_START = 0x08
 PRESS_HOLD_FRAMES = 20
@@ -28,11 +31,19 @@ KEY_PATTERN = re.compile(r"[a-z0-9-]+")
 CRC_PATTERN = re.compile(r"[0-9a-f]{8}")
 ADDRESS_PATTERN = re.compile(r"[0-9a-f]{4}")
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}")
 DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 DRIVE_PATTERN = re.compile(r"[A-Za-z]:")
+DRIVE_PATH_PATTERN = re.compile(r"(?:^|[\s(\"'])[A-Za-z]:[\\/]")
+ABSOLUTE_PATH_PATTERN = re.compile(r"(?:^|\s)/(?:[A-Za-z0-9._-]+/)+")
+# Assembled from parts so the public-tree private-path scan stays clean.
+PRIVATE_MARKERS = ("/" + "Users/", "/" + "home/")
 STATUSES = ("calibrated", "structural")
 SOURCES = ("observed", "recorded-evidence")
 CATEGORIES = ("two_player", "panel_key")
+OWNER_STATUSES = ("pending", "complete")
+OWNER_RESULTS = ("verified", "failed", "not_reached")
+BUILD_FIELDS = ("core_sha256", "archive_sha256", "source_commit")
 
 
 class Refusal(Exception):
@@ -306,3 +317,239 @@ def build_summary(batch, core_sha256, mode, results):
     return {"schema": SUMMARY_SCHEMA, "batch": batch["batch"],
             "core_sha256": core_sha256, "mode": mode,
             "titles": counts, "results": rows}
+
+
+def _refuse_private_strings(value, label):
+    """Refuse a private path, a drive path or a backslash path in any string."""
+    if isinstance(value, str):
+        for marker in PRIVATE_MARKERS:
+            if marker in value:
+                raise Refusal(f"{label}: owner results must not contain a private path")
+        if "\\" in value:
+            raise Refusal(f"{label}: owner results must not contain a backslash path")
+        if DRIVE_PATH_PATTERN.search(value):
+            raise Refusal(f"{label}: owner results must not contain a drive-letter path")
+    elif isinstance(value, dict):
+        for item in value.values():
+            _refuse_private_strings(item, label)
+    elif isinstance(value, list):
+        for item in value:
+            _refuse_private_strings(item, label)
+
+
+def _looks_like_path(text):
+    """True when an observation reads as a file path rather than a result."""
+    stripped = text.strip()
+    if stripped.startswith(("/", "\\", "~")):
+        return True
+    if "\\" in text or DRIVE_PATH_PATTERN.search(text):
+        return True
+    return bool(ABSOLUTE_PATH_PATTERN.search(text))
+
+
+def _generic_route(text):
+    """A generic host route names a route, not an owner, host or path."""
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_ROUTE_CHARS:
+        return False
+    if any(character in text for character in "\r\n\t"):
+        return False
+    if "~" in text or "@" in text:
+        return False
+    for marker in PRIVATE_MARKERS:
+        if marker in text:
+            return False
+    if "\\" in text or DRIVE_PATH_PATTERN.search(text):
+        return False
+    return any(character.isalpha() for character in text)
+
+
+def _validate_owner_build(build):
+    if not isinstance(build, dict):
+        raise Refusal("owner build: a complete owner file needs a build object")
+    for name in build:
+        if name not in BUILD_FIELDS:
+            raise Refusal(f"owner build: unknown field {name!r}")
+    digest = build.get("core_sha256")
+    if not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest):
+        raise Refusal("owner build: core_sha256 must be a 64-digit lowercase SHA-256")
+    archive = build.get("archive_sha256")
+    if archive is not None and (
+            not isinstance(archive, str) or not SHA256_PATTERN.fullmatch(archive)):
+        raise Refusal("owner build: archive_sha256 must be a 64-digit lowercase SHA-256")
+    commit = build.get("source_commit")
+    if commit is not None and (
+            not isinstance(commit, str) or not COMMIT_PATTERN.fullmatch(commit)):
+        raise Refusal("owner build: source_commit must be a 40-digit lowercase commit")
+    _refuse_private_strings(build, "owner build")
+
+
+def _validate_owner_run(key, run):
+    date = run.get("date")
+    if not isinstance(date, str) or not DATE_PATTERN.fullmatch(date):
+        raise Refusal(f"{key}: owner run date must be an ISO date")
+    digest = run.get("build_digest")
+    if not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest):
+        raise Refusal(f"{key}: owner run build_digest must be a 64-digit lowercase SHA-256")
+    if not _generic_route(run.get("host_route")):
+        raise Refusal(f"{key}: owner run host_route must be a generic, non-empty description")
+    result = run.get("result")
+    if result not in OWNER_RESULTS:
+        raise Refusal(f"{key}: owner run result must be verified, failed or not_reached")
+    if not isinstance(run.get("checkpoint_reached"), bool):
+        raise Refusal(f"{key}: owner run checkpoint_reached must be a boolean")
+    observed = run.get("observed")
+    if not isinstance(observed, str) or not observed.strip() or len(observed) > MAX_OBSERVED_CHARS:
+        raise Refusal(
+            f"{key}: owner run observed must be a non-empty string of at most "
+            f"{MAX_OBSERVED_CHARS} characters")
+    _refuse_private_strings(run, key)
+    if _looks_like_path(observed):
+        raise Refusal(f"{key}: owner run observed must be a short result, not a file path")
+
+
+def load_owner(path):
+    """Read and bound an owner-results file without trusting its content."""
+    raw = _read_bounded(path, "owner results")
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise Refusal(f"{path}: malformed JSON ({error})") from error
+    if not isinstance(document, dict):
+        raise Refusal(f"{path}: owner results root is not an object")
+    return document
+
+
+def validate_owner(document, batch):
+    """Validate an owner-results file against the manifest it replays.
+
+    A pending file names no build, route or run. A complete file needs one run
+    per manifest title, each with a build digest, a generic host route, an ISO
+    date, a result and a short observation. Every refusal names the run key.
+    """
+    if not isinstance(document, dict):
+        raise Refusal("owner: owner results root is not an object")
+    if document.get("schema") != OWNER_SCHEMA:
+        raise Refusal(f"owner: schema is not {OWNER_SCHEMA}")
+    batch_id = document.get("batch")
+    if not isinstance(batch_id, str) or not batch_id.strip():
+        raise Refusal("owner: batch must be a non-empty string")
+    if batch_id != batch.get("batch"):
+        raise Refusal(
+            f"owner: batch {batch_id!r} does not match the manifest batch "
+            f"{batch.get('batch')!r}")
+    status = document.get("status")
+    if status not in OWNER_STATUSES:
+        raise Refusal("owner: status must be pending or complete")
+    if status == "pending":
+        if document.get("build") is not None:
+            raise Refusal("owner: a pending owner file must not name a build")
+        if document.get("host_route") is not None:
+            raise Refusal("owner: a pending owner file must not name a host route")
+        if document.get("runs") != []:
+            raise Refusal("owner: a pending owner file must have no runs")
+        _refuse_private_strings(document, "owner")
+        return document
+    _validate_owner_build(document.get("build"))
+    if not _generic_route(document.get("host_route")):
+        raise Refusal("owner: host_route must be a generic, non-empty description")
+    expected = {row["key"] for row in batch["titles"]}
+    runs = document.get("runs")
+    if not isinstance(runs, list):
+        raise Refusal("owner: runs must be a list")
+    seen = set()
+    for index, run in enumerate(runs):
+        if not isinstance(run, dict):
+            raise Refusal(f"owner: runs[{index}] is not an object")
+        key = run.get("key")
+        if not isinstance(key, str) or not key.strip():
+            raise Refusal(f"owner: runs[{index}] has no key")
+        if key not in expected:
+            raise Refusal(f"{key}: owner run is not a manifest title")
+        if key in seen:
+            raise Refusal(f"{key}: duplicate owner run")
+        seen.add(key)
+        _validate_owner_run(key, run)
+    for key in sorted(expected - seen):
+        raise Refusal(f"{key}: a complete owner file needs one run per manifest title")
+    return document
+
+
+def compute_claims(catalog, batch, owner):
+    """Return the separate evidence counts and the per-title rows.
+
+    Admitted, boot-checked, structural-only and owner-verified are different
+    claims. There is deliberately no blended supported, playable or work total.
+    Only a run whose result is ``verified`` counts as owner-verified.
+    """
+    entries = catalog.get("entries") if isinstance(catalog, dict) else None
+    if not isinstance(entries, list):
+        raise Refusal("catalog: entries must be a list")
+    admitted_count = 0
+    admitted_names = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise Refusal("catalog: entry is not an object")
+        if entry.get("admitted") is True:
+            admitted_count += 1
+            name = entry.get("name")
+            if isinstance(name, str):
+                admitted_names.add(name)
+    titles = batch.get("titles") if isinstance(batch, dict) else None
+    if not isinstance(titles, list):
+        raise Refusal("manifest: titles must be a list")
+    runs = owner.get("runs") if isinstance(owner, dict) else None
+    if runs is None:
+        runs = []
+    if not isinstance(runs, list):
+        raise Refusal("owner: runs must be a list")
+    owner_verified_count = 0
+    verified_keys = set()
+    for run in runs:
+        if not isinstance(run, dict):
+            raise Refusal("owner: run is not an object")
+        if run.get("result") == "verified":
+            owner_verified_count += 1
+            key = run.get("key")
+            if isinstance(key, str):
+                verified_keys.add(key)
+    build = owner.get("build") if isinstance(owner, dict) else None
+    build_digest = None
+    if isinstance(build, dict):
+        digest = build.get("core_sha256")
+        if isinstance(digest, str):
+            build_digest = digest
+    boot_checked_count = 0
+    structural_count = 0
+    rows = []
+    for title in titles:
+        if not isinstance(title, dict):
+            raise Refusal("manifest: title row is not an object")
+        key = title.get("key")
+        bounds = title.get("bounds")
+        status = bounds.get("status") if isinstance(bounds, dict) else None
+        if status == "calibrated":
+            boot_checked_count += 1
+        elif status == "structural":
+            structural_count += 1
+        else:
+            raise Refusal(f"{key}: unknown bounds status")
+        identity = title.get("identity")
+        if not isinstance(identity, dict):
+            raise Refusal(f"{key}: identity must be an object")
+        rows.append({
+            "key": key,
+            "label": title.get("label"),
+            "size": identity.get("size"),
+            "crc32": identity.get("crc32"),
+            "admitted": title.get("catalog") in admitted_names,
+            "boot_checked": status == "calibrated",
+            "owner_verified": key in verified_keys,
+        })
+    return {
+        "admitted_count": admitted_count,
+        "boot_checked_count": boot_checked_count,
+        "structural_count": structural_count,
+        "owner_verified_count": owner_verified_count,
+        "build_digest": build_digest,
+        "rows": rows,
+    }

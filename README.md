@@ -20,6 +20,24 @@ CRC-32. Other cartridges are refused. The
 [release notes](https://github.com/szTheory/impartialkid/releases/tag/v1.3.0-rc.1)
 say what was checked for this build and where.
 
+Admission is an identity match. Boot-checked is a bounded harness observation.
+Owner-verified is a named checkpoint on a named build, host route and date. Only
+an owner-verified row is playable. The generated replay-evidence region below
+records the four-title replay set and the separate counts.
+
+<!-- BEGIN GENERATED: channel-f-replay-evidence -->
+Admitted: 35 standard ROM-only identities.
+Boot-checked: 4 titles in batch 1.
+Owner-verified: 0 titles (batch 1 pending).
+
+| Title | Length | CRC-32 | Admitted | Boot-checked | Owner-verified |
+|---|---:|---:|---|---|---|
+| Videocart 2 (Desert Fox / Shooting Gallery) (`videocart-2`) | 2048 | `1570934b` | yes | calibrated (build 71e2e669) | not yet |
+| Videocart 1 (`videocart-1`) | 2048 | `ff4768b0` | yes | calibrated (build 71e2e669) | not yet |
+| Video Whizball (`video-whizball`) | 3072 | `65fdfe49` | yes | boot-checked (recorded evidence) | not yet |
+| Pro Football (`pro-football`) | 4096 | `a1ae99be` | yes | calibrated (build 71e2e669) | not yet |
+<!-- END GENERATED: channel-f-replay-evidence -->
+
 Save states and rewind work through the core. A slot saved during play loads
 back within the session and after relaunching RetroArch, and rewind steps back
 through play. Run-ahead is unavailable. State files can hold picture and video
