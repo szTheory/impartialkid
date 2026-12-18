@@ -247,6 +247,20 @@ class CatalogDriftTest(unittest.TestCase):
             self.assertEqual(completed.returncode, 1, completed.stderr)
             self.assertIn("entries are empty", completed.stderr, "empty table")
 
+    def test_injected_name_is_refused(self):
+        document = read_catalog()
+        document["entries"][0]["name"] = "evil\n#error injected\nstatic const int x"
+        with tempfile.TemporaryDirectory(prefix="impartialkid-catalog-") as directory:
+            scratch = Path(directory) / "channel_f_catalog.json"
+            write_catalog(scratch, document)
+            completed, header, _ = render(scratch, directory)
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertIn("catalog name must match", completed.stderr, "injected name")
+            self.assertIn("evil", completed.stderr, "injected name")
+            self.assertFalse(
+                header.exists(), "generator wrote a header for an injected name"
+            )
+
     def test_prose_counts_and_no_blended_total(self):
         texts = {
             name: (ROOT / name).read_text(encoding="utf-8") for name in PROSE_FILES

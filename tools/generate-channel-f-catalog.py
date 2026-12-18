@@ -70,6 +70,10 @@ BOARD_LABEL = {
 }
 
 CRC_PATTERN = re.compile(r"[0-9a-f]{8}")
+# MAME software-item identifiers are lowercase ASCII identifiers. The generated
+# C header embeds the name inside a string literal and the docs embed it inside
+# backticks, so the grammar is also the injection boundary for both artifacts.
+NAME_PATTERN = re.compile(r"[a-z0-9_]+")
 
 
 class Refusal(Exception):
@@ -223,10 +227,11 @@ def validate(document):
         ):
             if key not in entry:
                 raise Refusal(f"{name}: missing {key}")
-        try:
-            name.encode("ascii")
-        except UnicodeEncodeError as error:
-            raise Refusal(f"{name}: catalog name must be ASCII") from error
+        if not NAME_PATTERN.fullmatch(name):
+            raise Refusal(
+                f"{name!r}: catalog name must match [a-z0-9_]+ "
+                "(lowercase MAME identifier)"
+            )
 
         slot = entry["slot"]
         if slot not in BOARD_BY_SLOT:
@@ -267,6 +272,22 @@ def validate(document):
     return entries
 
 
+def safe_name(entry):
+    """Re-check a catalog name before interpolating it into an artifact."""
+    name = entry.get("name")
+    if not isinstance(name, str) or not NAME_PATTERN.fullmatch(name):
+        raise Refusal(f"{name!r}: refusing to emit an unsafe catalog name")
+    return name
+
+
+def render_identity_row(entry):
+    """Render one C table row, re-checking the name at the sink."""
+    return (
+        f'    {{{entry["size"]}u, UINT32_C(0x{entry["crc32"]}), '
+        f'"{safe_name(entry)}", {BOARD_CONSTANT[entry["board"]]}}},'
+    )
+
+
 def render_header(entries):
     standard = [entry for entry in entries if entry["admitted"]]
     nonstandard = [entry for entry in entries if not entry["admitted"]]
@@ -288,26 +309,25 @@ def render_header(entries):
         "",
         "static const ik_cf_identity ik_cf_standard_carts[] = {",
     ]
-    lines.extend(
-        f'    {{{entry["size"]}u, UINT32_C(0x{entry["crc32"]}), "{entry["name"]}", '
-        f'{BOARD_CONSTANT[entry["board"]]}}},'
-        for entry in standard
-    )
+    lines.extend(render_identity_row(entry) for entry in standard)
     lines.append("};")
     lines.append("")
     lines.append("static const ik_cf_identity ik_cf_nonstandard_carts[] = {")
-    lines.extend(
-        f'    {{{entry["size"]}u, UINT32_C(0x{entry["crc32"]}), "{entry["name"]}", '
-        f'{BOARD_CONSTANT[entry["board"]]}}},'
-        for entry in nonstandard
-    )
+    lines.extend(render_identity_row(entry) for entry in nonstandard)
     lines.append("};")
     lines.append("")
     return "\n".join(lines)
 
 
 def escape_cell(text):
-    return text.replace("|", "\\|").replace("\n", " ").strip()
+    return (
+        text.replace("\\", "\\\\")
+        .replace("|", "\\|")
+        .replace("`", "\\`")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .strip()
+    )
 
 
 def render_docs_region(entries):
@@ -322,7 +342,7 @@ def render_docs_region(entries):
     ]
     for entry in standard:
         lines.append(
-            f"| {escape_cell(entry['description'])} (`{entry['name']}`) | "
+            f"| {escape_cell(entry['description'])} (`{safe_name(entry)}`) | "
             f"{BOARD_LABEL[entry['board']]} | {entry['size']} | "
             f"`{entry['crc32']}` | admitted |"
         )
@@ -337,7 +357,7 @@ def render_docs_region(entries):
     )
     for entry in nonstandard:
         lines.append(
-            f"| {escape_cell(entry['description'])} (`{entry['name']}`) | "
+            f"| {escape_cell(entry['description'])} (`{safe_name(entry)}`) | "
             f"{BOARD_LABEL[entry['board']]} | {entry['size']} | "
             f"`{entry['crc32']}` | refused: {escape_cell(entry['exclusion_reason'])} |"
         )
