@@ -1082,7 +1082,7 @@ static int check_diagnostic_guest_stop(core_api *api, const uint8_t *image)
                                     0x20u, 0x20u, 0xb0u};
     static uint8_t stopping[FIXTURE_SIZE];
     static uint32_t held[FRAME_PIXELS];
-    static const uint32_t black[FRAME_PIXELS];
+    static const uint32_t black[FRAME_PIXELS] = {0u};
     struct retro_game_info game = {NULL, stopping, sizeof(stopping), NULL};
     unsigned logs;
     unsigned run;
