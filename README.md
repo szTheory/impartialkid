@@ -20,9 +20,15 @@ Videocart 2 (Desert Fox / Shooting Gallery). Other cartridges are refused. The
 [release notes](https://github.com/szTheory/impartialkid/releases/tag/v1.2.0-rc.2)
 say what was checked for this build and where.
 
-There are no save states yet; they are planned next. See the
-[video and sound model](docs/channel-f-ntsc.md) for controls and for what has
-not been compared with original hardware.
+Save states and rewind work through the core. A slot saved during play loads
+back within the session and after relaunching RetroArch, and rewind steps back
+through play. Run-ahead is unavailable. State files can hold picture and video
+memory, so keep test states in an isolated directory; the
+[Steam Deck install guide](docs/steam-deck.md) shows the setup. The
+[video and sound model](docs/channel-f-ntsc.md) records the measured cost,
+the controls and the limits: no migration of older state formats, no RAM-cart
+states and no libfuturo snapshots. It also says what has not been compared with
+original hardware.
 
 The repository also holds a project-authored diagnostic that runs through the
 native machine, libretro and a scoped libfuturo profile.

@@ -54,7 +54,7 @@ path_root='/'
 users_prefix="${path_root}Users"
 home_prefix="${path_root}home"
 private_path_pattern="(${users_prefix}/|${home_prefix}/)[^/[:space:]]+"
-publishable_paths='.githooks .github .gitignore AGENTS.md CLAUDE.md CMakeLists.txt LICENSE README.md cmake diagnostics docs include src tests third_party tools'
+publishable_paths='.githooks .github .gitignore AGENTS.md CLAUDE.md CMakeLists.txt LICENSE README.md cmake diagnostics docs impartialkid_libretro.info include src tests third_party tools'
 
 # Succeeds only when every listed path was read and nothing matched.
 scan_private_paths()

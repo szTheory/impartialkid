@@ -259,6 +259,25 @@ supplies the selected path through %ROMRAW%, so a filename such as Supported
 Cart.bin stays one argument. The template does not claim that firmware-only
 launch is available from the ES-DE entry.
 
+## Save states and rewind
+
+The core supports save slots and rewind. Enable rewind in RetroArch under
+Settings → Frame Throttle → Rewind (granularity 1 is a good default), bind a
+save-state key and a load-state key, then save during play, continue, and load
+the slot back. A slot also loads after you quit and relaunch RetroArch. Rewind
+steps back through play while you hold its key. Run-ahead is unavailable for
+this core.
+
+State files can contain picture and video memory. Keep test states in an
+isolated directory, and turn off the frontend's auto save state and auto load
+state settings before a session so an existing state is never loaded by
+accident. A state is tied to its firmware and cartridge identity; loading a
+state made with different media is refused and the running game continues.
+
+The [video and sound model](channel-f-ntsc.md) records the measured save and
+load cost, the limits (no migration of older state formats, no RAM-cart states,
+no libfuturo snapshots) and the audible check that is still pending.
+
 ## Deck status
 
 Results on a Steam Deck differ by build. CI does not test SteamOS or a
