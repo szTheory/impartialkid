@@ -2,9 +2,13 @@ name: Public history
 
 on:
   push:
-    branches: [main, gsd/phase-2-*, gsd/retail-boot]
+    # ci/** lets a workflow change run the platform jobs before it merges.
+    branches: [main, gsd/phase-2-*, gsd/retail-boot, ci/**]
     tags: ["*"]
   pull_request:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,6 +35,89 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: tools/check-public-tree.sh --history HEAD
+
+  # The one check branch protection requires. Add every new pull request job to needs.
+  gate:
+    if: always()
+    needs: [public-build, private-paths]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require success from every pull request check
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          printf 'Results: %s\n' "$RESULTS"
+          for result in $RESULTS; do
+            test "$result" = success
+          done
+
+  # macOS and Windows do not run on pull requests. A release needs macOS to pass in
+  # the candidate's own push run; see docs/maintainer-workflow.md.
+  platform-plan:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - name: Skip a weekly run when the branch has not moved
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          run=true
+          if [ "$EVENT" = schedule ]; then
+            last="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/public-history.yml/runs?event=schedule&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""')"
+            if [ "$last" = "$HEAD_SHA" ]; then
+              run=false
+            fi
+          fi
+          printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+
+  platform-macos:
+    needs: platform-plan
+    if: needs.platform-plan.outputs.run == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run public contributor gate
+        run: ./tools/check.sh
+
+  # A subset of tools/check.sh: no libfuturo integration, and none of the tests of
+  # POSIX-only maintainer and Steam Deck tools.
+  platform-windows:
+    needs: platform-plan
+    if: needs.platform-plan.outputs.run == 'true'
+    # Informative until Windows blocks releases: its failure leaves the run green.
+    continue-on-error: true
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Keep the checked-out bytes as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Configure
+        run: cmake -S . -B build -DBUILD_TESTING=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+      - name: Test
+        run: >-
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error --timeout 180
+          -E "^(setup_steam_deck|promote_rehearsal|retail_boot_checks|native_boot_trace)$"
 
   linux-candidate:
     if: >-

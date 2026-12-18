@@ -291,14 +291,22 @@ def check_run_conclusion(expected, facts, zip_bytes, built, setup):
     _same("run-conclusion", "the run event", attempt.get("event"), "push")
 
 
-JOB_NAMES = ("linux-candidate", "verify-linux-candidate")
+CANDIDATE_JOBS = ("linux-candidate", "verify-linux-candidate")
+# Windows runs in CI but does not block a release yet. Add "platform-windows" here
+# and drop its continue-on-error when it does.
+PLATFORM_JOBS = ("platform-macos",)
+# The rc.2 candidate was built before the workflow had platform jobs.
+PRE_PLATFORM_COMMITS = frozenset({"42670fa1c66ac66b3bfae839f61ddf5f4d2fccae"})
 
 
 def check_run_jobs(expected, facts, zip_bytes, built, setup):
     jobs = facts.get("jobs", {}).get("jobs")
     if not isinstance(jobs, list):
         raise Refusal("run-jobs", "the job list of the run is missing")
-    for name in JOB_NAMES:
+    required = CANDIDATE_JOBS
+    if facts.get("attempt", {}).get("head_sha") not in PRE_PLATFORM_COMMITS:
+        required += PLATFORM_JOBS
+    for name in required:
         found = [job for job in jobs if isinstance(job, dict) and job.get("name") == name]
         if len(found) != 1:
             raise Refusal("run-jobs", f"the run has {len(found)} jobs named {name}, expected 1")

@@ -162,7 +162,7 @@ def jobs_record(attempt):
     jobs = [{"name": name, "conclusion": "success", "status": "completed",
              "run_attempt": int(attempt), "head_sha": HEAD}
             for name in ("public-build", "private-paths", "linux-candidate",
-                         "verify-linux-candidate")]
+                         "verify-linux-candidate", "platform-macos", "platform-windows")]
     return {"total_count": len(jobs), "jobs": jobs}
 
 
@@ -377,6 +377,28 @@ class RehearsalTracerTests(unittest.TestCase):
                  .replace("$SOURCE_RUN_ATTEMPT", ATTEMPT))
         self.assertEqual(built, archive_name())
 
+    def test_required_job_names_are_workflow_job_ids(self):
+        text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        jobs = set(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", text.split("\njobs:\n")[1]))
+        self.assertLessEqual(set(tool.CANDIDATE_JOBS + tool.PLATFORM_JOBS) | {"gate"}, jobs)
+
+    def test_only_the_listed_commit_may_lack_platform_jobs(self):
+        def facts(head):
+            jobs = [job for job in jobs_record(ATTEMPT)["jobs"]
+                    if job["name"] not in tool.PLATFORM_JOBS]
+            return {"attempt": {"head_sha": head}, "jobs": {"jobs": jobs}}
+        expected = Truth().expected()
+        (exempt,) = tool.PRE_PLATFORM_COMMITS
+        tool.check_run_jobs(expected, facts(exempt), None, None, None)
+        with self.assertRaises(tool.Refusal):
+            tool.check_run_jobs(expected, facts(HEAD), None, None, None)
+
+    def test_windows_failure_does_not_block_a_release_yet(self):
+        jobs = [dict(job, conclusion="failure") if job["name"] == "platform-windows" else job
+                for job in jobs_record(ATTEMPT)["jobs"]]
+        facts = {"attempt": {"head_sha": HEAD}, "jobs": {"jobs": jobs}}
+        tool.check_run_jobs(Truth().expected(), facts, None, None, None)
+
     def test_fake_gh_subprocess_through_path_lookup(self):
         truth = Truth()
         with Env() as env:
@@ -495,16 +517,18 @@ def set_run(key, value):
     return edit
 
 
-def job_edit(action):
+def job_edit(action, name="linux-candidate"):
     def edit(record):
         jobs = record["jobs"]
-        target = next(job for job in jobs if job["name"] == "linux-candidate")
+        target = next(job for job in jobs if job["name"] == name)
         if action == "missing":
             jobs.remove(target)
         elif action == "duplicate":
             jobs.append(dict(target))
         elif action == "failed":
             target["conclusion"] = "failure"
+        elif action == "skipped":
+            target["conclusion"] = "skipped"
         elif action == "other-attempt":
             target["run_attempt"] = 1
     return edit
@@ -558,6 +582,9 @@ CASES = [
     Case("producer job duplicated", "run-jobs", {"jobs_edit": job_edit("duplicate")}),
     Case("producer job failed", "run-jobs", {"jobs_edit": job_edit("failed")}),
     Case("producer job from another attempt", "run-jobs", {"jobs_edit": job_edit("other-attempt")}),
+    *(Case(f"{name} {action}", "run-jobs", {"jobs_edit": job_edit(action, name)})
+      for name in ("platform-macos",)
+      for action in ("missing", "skipped", "failed")),
     Case("archive digest flag differs", "archive-digest",
          flags={"archive-sha256": lambda t: flip_hex(sha256(t.tarball))}),
     Case("core digest flag differs", "core-digest",
