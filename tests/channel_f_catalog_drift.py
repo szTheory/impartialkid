@@ -296,6 +296,29 @@ class CatalogDriftTest(unittest.TestCase):
                 self.assertIn(message, completed.stderr, field)
                 self.assertIn(entry["name"], completed.stderr, field)
 
+    def test_empty_admitted_or_nonstandard_group_is_refused(self):
+        for keep_admitted, message in (
+            (False, "no admitted standard ROM-only entries"),
+            (True, "no non-standard entries"),
+        ):
+            document = read_catalog()
+            document["entries"] = [
+                entry
+                for entry in document["entries"]
+                if entry["admitted"] == keep_admitted
+            ]
+            with tempfile.TemporaryDirectory(
+                prefix="impartialkid-catalog-"
+            ) as directory:
+                scratch = Path(directory) / "channel_f_catalog.json"
+                write_catalog(scratch, document)
+                completed, header, _ = render(scratch, directory)
+                self.assertEqual(completed.returncode, 1, completed.stderr)
+                self.assertIn(message, completed.stderr, message)
+                self.assertFalse(
+                    header.exists(), "generator wrote a header for an empty group"
+                )
+
     def test_prose_counts_and_no_blended_total(self):
         texts = {
             name: (ROOT / name).read_text(encoding="utf-8") for name in PROSE_FILES

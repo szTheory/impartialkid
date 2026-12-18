@@ -276,6 +276,14 @@ def validate(document):
         seen[key] = name
         (admitted if entry["admitted"] else refused).append(entry)
 
+    # The renderer emits one fixed-size array per group. An empty group would
+    # render a zero-length array that the project's -Werror build rejects, so
+    # refuse here instead of writing an uncompilable header.
+    if not admitted:
+        raise Refusal("catalog has no admitted standard ROM-only entries")
+    if not refused:
+        raise Refusal("catalog has no non-standard entries")
+
     admitted_keys = {(entry["size"], int(entry["crc32"], 16)) for entry in admitted}
     for entry in refused:
         if (entry["size"], int(entry["crc32"], 16)) in admitted_keys:
