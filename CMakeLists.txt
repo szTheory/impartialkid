@@ -173,6 +173,35 @@ if(BUILD_TESTING)
     set_tests_properties(machine_rule_negative_control PROPERTIES
         DEPENDS "diagnostic_devices")
 
+    # Omitted-field mutant: one state field-list entry is rewritten to a
+    # constant zero, and the mid-run equality test must notice the loss.
+    set(IK_STATE_MUTANT_DIR "${CMAKE_CURRENT_BINARY_DIR}/negative-control")
+    set(IK_STATE_MUTANT_SOURCE "${IK_STATE_MUTANT_DIR}/machine_state.c")
+    add_custom_command(
+        OUTPUT "${IK_STATE_MUTANT_SOURCE}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/src/machine.c"
+            "-DMUTANT_SOURCE=${IK_STATE_MUTANT_SOURCE}"
+            -DTRANSFORM_ONLY=ON
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/state_negative_control.cmake"
+        DEPENDS src/machine.c tests/state_negative_control.cmake
+        COMMENT "Generating the omitted-field state mutant"
+        VERBATIM
+    )
+    add_executable(machine_state_mutant
+        tests/machine_state.c "${IK_STATE_MUTANT_SOURCE}")
+    target_include_directories(machine_state_mutant PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    ik_enable_warnings(machine_state_mutant)
+
+    add_test(NAME state_negative_control
+        COMMAND "${CMAKE_COMMAND}"
+            "-DPRODUCTION_EXECUTABLE=$<TARGET_FILE:machine_state>"
+            "-DMUTANT_EXECUTABLE=$<TARGET_FILE:machine_state_mutant>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/state_negative_control.cmake")
+    set_tests_properties(state_negative_control PROPERTIES
+        DEPENDS "machine_state")
+
     add_test(NAME libretro_abi
         COMMAND libretro_abi "$<TARGET_FILE:impartialkid_libretro>" "${IK_FIXTURE}")
     set_tests_properties(libretro_abi PROPERTIES TIMEOUT 120)

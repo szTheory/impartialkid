@@ -9,6 +9,8 @@
 #define IK_TEST_FRAME_BUDGET UINT64_C(100000)
 #define IK_TEST_PROFILE_DIAGNOSTIC 0
 #define IK_TEST_PROFILE_ORIGINAL 1
+/* Dedicated exit code for the omitted-field negative control. */
+#define TAP_FAILURE_STATE_FIELD 43
 
 static int fail(const char *message)
 {
@@ -1487,6 +1489,86 @@ static int test_golden_digest(void)
     return 1;
 }
 
+/* Negative-control scenario: an original-profile guest that latches a tone once
+ * and then loops without touching port 5, so tone_envelope_remaining stays
+ * live across the save point. A codec that omits that field restores silence
+ * and the continuation audio diverges. */
+static int test_negative_control_scenario(void)
+{
+    guest_program program;
+    ik_machine *reference = NULL;
+    ik_machine *fresh = NULL;
+    uint8_t saved[IK_MACHINE_STATE_SIZE];
+    uint8_t reference_video[IK_VIDEO_BUFFER_SIZE];
+    uint8_t side_video[IK_VIDEO_BUFFER_SIZE];
+    int16_t reference_audio[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
+    int16_t side_audio[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
+    ik_video_info reference_video_info;
+    ik_video_info side_video_info;
+    ik_audio_info reference_audio_info;
+    ik_audio_info side_audio_info;
+    ik_run_result reference_result;
+    ik_run_result side_result;
+    ik_run_result scratch_result;
+    uint8_t scratch_video[IK_VIDEO_BUFFER_SIZE];
+    ik_video_info scratch_video_info;
+    int16_t scratch_audio[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
+    ik_audio_info scratch_audio_info;
+    int ok = 0;
+
+    memset(&program, 0, sizeof(program));
+    if (!emit_li(&program, 0x00u) ||        /* row 0x3f */
+        !emit_outs(&program, 5u) ||
+        !emit_li(&program, 0x40u) ||        /* tone selector 1, latched on */
+        !emit_outs(&program, 5u)) {
+        return fail("could not assemble the negative-control program");
+    }
+    /* Loop: read the controller and restart; never rewrite port 5. */
+    if (!emit(&program, 0xa1u) ||
+        !emit(&program, 0x29u) || !emit(&program, 0x00u) ||
+        !emit(&program, 0x00u)) {
+        return fail("could not assemble the negative-control program");
+    }
+    if (!create_original_machine(program.bytes, program.size, &reference) ||
+        !create_original_machine(program.bytes, program.size, &fresh)) {
+        goto done;
+    }
+    if (!set_profile_input(IK_TEST_PROFILE_ORIGINAL, reference, 0x08u) ||
+        !run_frame(reference, &scratch_result, scratch_video,
+                   &scratch_video_info, scratch_audio, &scratch_audio_info) ||
+        ik_machine_run(reference, 1500u, &scratch_result) != IK_STATUS_OK ||
+        scratch_result.frame_completed ||
+        ik_machine_state_save(reference, saved, sizeof(saved)) != IK_STATUS_OK) {
+        (void)fail("could not reach the negative-control save point");
+        goto done;
+    }
+    if (!run_frame(reference, &reference_result, reference_video,
+                   &reference_video_info, reference_audio,
+                   &reference_audio_info)) {
+        (void)fail("negative-control reference continuation did not complete");
+        goto done;
+    }
+    if (ik_machine_state_load(fresh, saved, sizeof(saved)) != IK_STATUS_OK) {
+        (void)fail("negative-control state did not load");
+        goto done;
+    }
+    if (!run_frame(fresh, &side_result, side_video, &side_video_info,
+                   side_audio, &side_audio_info) ||
+        !frames_match(&side_result, &reference_result, side_video,
+                      reference_video, &side_video_info, &reference_video_info,
+                      side_audio, reference_audio, &side_audio_info,
+                      &reference_audio_info)) {
+        (void)fail("a restored state did not continue like the reference run");
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(reference);
+    ik_machine_destroy(fresh);
+    return ok;
+}
+
 static int both_profiles(int (*test_fn)(int))
 {    return test_fn(IK_TEST_PROFILE_DIAGNOSTIC) &&
            test_fn(IK_TEST_PROFILE_ORIGINAL);
@@ -1508,6 +1590,17 @@ int main(int argc, char **argv)
         if (!build_golden_state(state)) return EXIT_FAILURE;
         printf("%016" PRIx64 "\n", fnv1a64(state, sizeof(state)));
         return EXIT_SUCCESS;
+    }
+
+    if (argc == 2 && strcmp(argv[1], "--negative-control") == 0) {
+        if (test_negative_control_scenario()) {
+            puts("ok 1 - state mid-run equality survives save and load");
+            return EXIT_SUCCESS;
+        }
+        puts("not ok 1 - state mid-run equality survives save and load");
+        fprintf(stderr,
+                "ASSERT_FAIL: state mid-run equality did not survive save and load\n");
+        return TAP_FAILURE_STATE_FIELD;
     }
 
     puts("TAP version 13");
