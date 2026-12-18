@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "impartialkid/machine.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1416,9 +1417,78 @@ done:
     return ok;
 }
 
-static int both_profiles(int (*test_fn)(int))
+/* ---- golden digest --------------------------------------------------- */
+
+/* Pinned from `machine_state --print-golden`; update only with a
+ * format-version bump, never to make a layout change pass. */
+#define STATE_GOLDEN_FNV1A UINT64_C(0x283cad88e05059c1)
+
+static uint64_t fnv1a64(const uint8_t *data, size_t size)
 {
-    return test_fn(IK_TEST_PROFILE_DIAGNOSTIC) &&
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
+    size_t index;
+
+    for (index = 0u; index < size; ++index) {
+        hash ^= data[index];
+        hash *= UINT64_C(0x100000001b3);
+    }
+    return hash;
+}
+
+/* The fixed golden fixture: the generated original-profile guest after one
+ * full frame under a fixed input plus 1500 cycles into the next frame. */
+static int build_golden_state(uint8_t state[IK_MACHINE_STATE_SIZE])
+{
+    guest_program program;
+    ik_machine *machine = NULL;
+    ik_run_result result;
+    uint8_t video[IK_VIDEO_BUFFER_SIZE];
+    ik_video_info video_info;
+    int16_t audio[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
+    ik_audio_info audio_info;
+    int ok = 0;
+
+    if (!build_state_program(&program) ||
+        !create_original_machine(program.bytes, program.size, &machine)) {
+        goto done;
+    }
+    if (!set_profile_input(IK_TEST_PROFILE_ORIGINAL, machine, 0x08u) ||
+        !run_frame(machine, &result, video, &video_info, audio, &audio_info) ||
+        ik_machine_run(machine, 1500u, &result) != IK_STATUS_OK ||
+        result.frame_completed ||
+        ik_machine_state_save(machine, state, IK_MACHINE_STATE_SIZE) !=
+            IK_STATUS_OK) {
+        (void)fail("could not build the golden state fixture");
+        goto done;
+    }
+    ok = 1;
+
+done:
+    ik_machine_destroy(machine);
+    return ok;
+}
+
+static int test_golden_digest(void)
+{
+    uint8_t state[IK_MACHINE_STATE_SIZE];
+    uint8_t flipped[IK_MACHINE_STATE_SIZE];
+
+    if (!build_golden_state(state)) return 0;
+    if (fnv1a64(state, sizeof(state)) != STATE_GOLDEN_FNV1A) {
+        (void)fail("golden state digest changed without a format-version bump");
+        return 0;
+    }
+    memcpy(flipped, state, sizeof(flipped));
+    flipped[IK_MACHINE_STATE_HEADER_SIZE] ^= 0x01u;
+    if (fnv1a64(flipped, sizeof(flipped)) == STATE_GOLDEN_FNV1A) {
+        (void)fail("a one-byte payload flip did not change the golden digest");
+        return 0;
+    }
+    return 1;
+}
+
+static int both_profiles(int (*test_fn)(int))
+{    return test_fn(IK_TEST_PROFILE_DIAGNOSTIC) &&
            test_fn(IK_TEST_PROFILE_ORIGINAL);
 }
 
@@ -1428,12 +1498,20 @@ static int test_save_points_both(save_point_kind kind, const char *label)
            test_save_points(IK_TEST_PROFILE_ORIGINAL, kind, label);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     int failed = 0;
 
+    if (argc == 2 && strcmp(argv[1], "--print-golden") == 0) {
+        uint8_t state[IK_MACHINE_STATE_SIZE];
+
+        if (!build_golden_state(state)) return EXIT_FAILURE;
+        printf("%016" PRIx64 "\n", fnv1a64(state, sizeof(state)));
+        return EXIT_SUCCESS;
+    }
+
     puts("TAP version 13");
-    puts("1..19");
+    puts("1..20");
     if (both_profiles(test_mid_run_equality)) {
         puts("ok 1 - a mid-run state continues byte for byte on both profiles, fresh and used");
     } else {
@@ -1551,6 +1629,12 @@ int main(void)
         puts("ok 19 - a running state loaded over a stopped machine clears the latch");
     } else {
         puts("not ok 19 - a running state loaded over a stopped machine clears the latch");
+        failed = 1;
+    }
+    if (test_golden_digest()) {
+        puts("ok 20 - the golden state digest is pinned and a one-byte flip changes it");
+    } else {
+        puts("not ok 20 - the golden state digest is pinned and a one-byte flip changes it");
         failed = 1;
     }
     return failed ? EXIT_FAILURE : EXIT_SUCCESS;

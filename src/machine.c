@@ -1393,8 +1393,7 @@ static int ik_state_frame_remainder_ok(const ik_machine *machine,
        (uint64_t)machine->tone_selector) \
     XS(uint16_t, channel_f_tone_phase, 2u, value < 14560u, \
        (uint64_t)machine->channel_f_tone_phase) \
-    XS(uint64_t, tone_envelope_remaining, 8u, value <= 89489u, \
-       machine->tone_envelope_remaining) \
+    XS(uint64_t, tone_envelope_remaining, 8u, value <= 89489u, machine->tone_envelope_remaining) \
     XS(uint64_t, frame_phase_scaled, 8u, value < 100100u, \
        machine->frame_phase_scaled) \
     XS(uint64_t, channel_f_frame_cycles, 8u, value < 29568u, \
@@ -1433,6 +1432,35 @@ _Static_assert(0 IK_STATE_FIELD_LIST(IK_STATE_SUM_FIELD, IK_STATE_SUM_BLOCK) +
                "state field list does not cover the pinned payload size");
 #undef IK_STATE_SUM_FIELD
 #undef IK_STATE_SUM_BLOCK
+
+/* The serialized run-state region of the struct: everything from `accumulator`
+ * through `fault`. The struct extent is platform-dependent because of the
+ * allocator and size_t members, so pin this region rather than sizeof(struct).
+ * 36152 is the LP64/LLP64 value for the project's 64-bit targets with
+ * state_media_crc[3] immediately after image_loaded. A different value is a
+ * format-version decision: update the codec and bump the version, never the
+ * number. */
+#define IK_STATE_REGION_BEGIN offsetof(struct ik_machine, accumulator)
+#define IK_STATE_REGION_END \
+    (offsetof(struct ik_machine, fault) + \
+     sizeof(((struct ik_machine *)0)->fault))
+#define IK_STATE_REGION_BYTES (IK_STATE_REGION_END - IK_STATE_REGION_BEGIN)
+_Static_assert(IK_STATE_REGION_BYTES == 36152u,
+               "serialized region changed: update the codec and bump the format version");
+
+/* Every listed field must live inside the serialized region. This catches a
+ * list entry added for a member declared outside [accumulator, fault). */
+#define IK_STATE_ASSERT_IN_REGION(ctype, member, bytes, rule, write_expr) \
+    _Static_assert(offsetof(struct ik_machine, member) >= IK_STATE_REGION_BEGIN && \
+                   offsetof(struct ik_machine, member) + (bytes) <= \
+                       IK_STATE_REGION_END, \
+                   "state field list entry lies outside the serialized region: " \
+                   #member);
+#define IK_STATE_ASSERT_IN_REGION_BLOCK(ctype, member, bytes, rule) \
+    IK_STATE_ASSERT_IN_REGION(ctype, member, bytes, rule, 0)
+IK_STATE_FIELD_LIST(IK_STATE_ASSERT_IN_REGION, IK_STATE_ASSERT_IN_REGION_BLOCK)
+#undef IK_STATE_ASSERT_IN_REGION
+#undef IK_STATE_ASSERT_IN_REGION_BLOCK
 
 static void ik_state_put_le(uint8_t *out, uint64_t value, size_t bytes)
 {
