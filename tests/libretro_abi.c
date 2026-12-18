@@ -601,6 +601,15 @@ static int check_original_guest_stop(core_api *api, const char *directory)
 static int run_channel_f_no_content(const char *production_path,
                                     const char *test_path, const char *directory)
 {
+    static const ik_cf_identity overlap_a[] = {
+        {2048u, UINT32_C(0x12345678), "overlap-a", IK_CF_BOARD_ROM_ONLY}
+    };
+    static const ik_cf_identity overlap_b[] = {
+        {2048u, UINT32_C(0x12345678), "overlap-b", IK_CF_BOARD_ROM_ONLY}
+    };
+    static const ik_cf_identity distinct[] = {
+        {2048u, UINT32_C(0x9abcdef0), "distinct", IK_CF_BOARD_ROM_ONLY}
+    };
     uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
     uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
     uint8_t saved_psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
@@ -623,10 +632,24 @@ static int run_channel_f_no_content(const char *production_path,
         !ik_cf_firmware_crc_allowed(0u, ik_cf_crc32(psu1, sizeof(psu1))) ||
         !ik_cf_firmware_crc_allowed(1u, ik_cf_crc32(psu2, sizeof(psu2))) ||
         !ik_cf_tables_are_disjoint() ||
-        ik_cf_standard_carts[0].size != 2048u ||
-        ik_cf_standard_carts[0].crc32 != UINT32_C(0xff4768b0) ||
-        ik_cf_nonstandard_carts[0].size != 2048u ||
-        ik_cf_nonstandard_carts[0].crc32 != UINT32_C(0x4d42b296) ||
+        !ik_cf_identity_matches(ik_cf_standard_carts, IK_CF_STANDARD_CART_COUNT,
+                                2048u, UINT32_C(0xff4768b0)) ||
+        !ik_cf_identity_matches(ik_cf_standard_carts, IK_CF_STANDARD_CART_COUNT,
+                                2048u, UINT32_C(0x1570934b)) ||
+        !ik_cf_identity_matches(ik_cf_standard_carts, IK_CF_STANDARD_CART_COUNT,
+                                3072u, UINT32_C(0x65fdfe49)) ||
+        !ik_cf_identity_matches(ik_cf_standard_carts, IK_CF_STANDARD_CART_COUNT,
+                                4096u, UINT32_C(0xa1ae99be)) ||
+        !ik_cf_identity_matches(ik_cf_nonstandard_carts, IK_CF_NONSTANDARD_CART_COUNT,
+                                2048u, UINT32_C(0x4d42b296)) ||
+        ik_cf_identity_board_reason(2048u, UINT32_C(0xff4768b0)) != NULL ||
+        ik_cf_identity_board_reason(3072u, UINT32_C(0x87752425)) == NULL ||
+        strcmp(ik_cf_identity_board_reason(3072u, UINT32_C(0x87752425)), "RAM board") != 0 ||
+        strcmp(ik_cf_identity_board_reason(262144u, UINT32_C(0xa1ecbd58)), "banked board") != 0 ||
+        ik_cf_identity_sets_overlap(overlap_a, 1u, overlap_b, 1u) != 1 ||
+        ik_cf_identity_sets_overlap(overlap_a, 1u, distinct, 1u) != 0 ||
+        ik_cf_identity_decision(0, 2048u, UINT32_C(0xff4768b0)) != IK_CF_CART_INTERNAL_FAULT ||
+        ik_cf_identity_decision(1, 2048u, UINT32_C(0xff4768b0)) != IK_CF_CART_SUPPORTED ||
         ik_cf_classify_cart(NULL, 0u) != IK_CF_CART_MALFORMED ||
         !write_file(directory, "sl31253.rom", psu1, sizeof(psu1)) ||
         !write_file(directory, "sl31254.rom", psu2, sizeof(psu2))) {

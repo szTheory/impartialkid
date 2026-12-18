@@ -484,7 +484,17 @@ RETRO_API bool retro_load_game(const struct retro_game_info *info)
         ik_cf_cart_result cart_result = ik_cf_classify_cart(
             (const uint8_t *)info->data, info->size);
         if (cart_result == IK_CF_CART_UNSUPPORTED_BOARD) {
-            report_error("cart uses a RAM or banked board; only listed ROM-only carts are supported");
+            const char *board_reason = ik_cf_identity_board_reason(
+                info->size, ik_cf_crc32((const uint8_t *)info->data, info->size));
+            char message[160];
+            snprintf(message, sizeof(message),
+                "cart uses a RAM or banked board: %s; only listed ROM-only carts are supported",
+                board_reason != NULL ? board_reason : "unsupported board");
+            report_error(message);
+            return false;
+        }
+        if (cart_result == IK_CF_CART_INTERNAL_FAULT) {
+            report_error("internal fault: catalog identity tables are not disjoint; report this build");
             return false;
         }
         if (cart_result == IK_CF_CART_UNKNOWN_BOARD) {

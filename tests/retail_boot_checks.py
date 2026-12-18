@@ -127,7 +127,8 @@ class NativeInputTests(unittest.TestCase):
 
 
 CHECK = load_tool("check-retail-boot.py", "check_retail_boot_under_test")
-HEADER = ROOT / "src" / "host" / "libretro" / "channel_f_media.h"
+MEDIA_HEADER = ROOT / "src" / "host" / "libretro" / "channel_f_media.h"
+CATALOG_HEADER = ROOT / "src" / "host" / "libretro" / "channel_f_catalog.h"
 
 GEN_FIRMWARE = (("PSU 1", "sl31253.rom", 1024, zlib.crc32(PSU1)),
                 ("PSU 2", "sl31254.rom", 1024, zlib.crc32(PSU2)))
@@ -242,15 +243,19 @@ class IdentityTests(unittest.TestCase):
             CHECK.parse(["--core", "x"])
 
     def test_retained_title_identities_match_the_public_header(self):
-        header = HEADER.read_text()
-        carts = re.search(r"ik_cf_standard_carts\[\] = \{(.*?)\};", header, re.S).group(1)
-        rows = [(int(size), int(crc, 16)) for size, crc in
-                re.findall(r"\{(\d+)u, UINT32_C\((0x[0-9a-f]+)\)\}", carts)]
+        catalog = CATALOG_HEADER.read_text()
+        carts = re.search(r"ik_cf_standard_carts\[\] = \{(.*?)\};", catalog, re.S).group(1)
+        rows = [(int(size), int(crc, 16)) for size, crc in re.findall(
+            r'\{(\d+)u, UINT32_C\((0x[0-9a-f]+)\), "[^"]*", IK_CF_BOARD_[A-Z_]+\}', carts)]
         table = [(row["size"], row["crc"]) for row in CHECK.TITLES.values()]
         # The retained replay tool's `all` mode has its own fixed title set.
         for identity in table:
             self.assertIn(identity, rows)
-        production = re.search(r"production\[2\] = \{(.*?)\};", header, re.S).group(1)
+        count = int(re.search(r"#define IK_CF_STANDARD_CART_COUNT (\d+)u", catalog).group(1))
+        self.assertEqual(len(rows), count)
+        self.assertEqual(len(rows), len(set(rows)))
+        production = re.search(r"production\[2\] = \{(.*?)\};",
+                               MEDIA_HEADER.read_text(), re.S).group(1)
         firmware = [int(value, 16) for value in re.findall(r"UINT32_C\((0x[0-9a-f]+)\)", production)]
         self.assertEqual([crc for _, _, _, crc in CHECK.FIRMWARE], firmware)
         self.assertEqual([size for _, _, size, _ in CHECK.FIRMWARE], [1024, 1024])
@@ -794,9 +799,11 @@ class WhizballTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Size or CRC mismatch"):
                     module.check_inputs(core, digest, media)
             media[index].write_bytes(original)
-        header = (ROOT / "src/host/libretro/channel_f_media.h").read_text().lower()
-        for crc in ("0x04694ed9", "0x9c047ba3", "0x65fdfe49"):
-            self.assertIn(crc, header)
+        media_header = MEDIA_HEADER.read_text().lower()
+        catalog_header = CATALOG_HEADER.read_text().lower()
+        for crc in ("0x04694ed9", "0x9c047ba3"):
+            self.assertIn(crc, media_header)
+        self.assertIn("0x65fdfe49", catalog_header)
 
     def test_profile_is_isolated(self):
         module = load_whizball()

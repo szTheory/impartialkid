@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "impartialkid/machine.h"
+
 #define IK_CF_SCAN_LIMIT 262144u
 
 typedef enum ik_cf_cart_result {
@@ -13,12 +15,21 @@ typedef enum ik_cf_cart_result {
     IK_CF_CART_UNSUPPORTED_BOARD,
     IK_CF_CART_UNKNOWN_BOARD,
     IK_CF_CART_MALFORMED,
-    IK_CF_CART_TOO_LARGE
+    IK_CF_CART_TOO_LARGE,
+    IK_CF_CART_INTERNAL_FAULT
 } ik_cf_cart_result;
+
+typedef enum ik_cf_board {
+    IK_CF_BOARD_ROM_ONLY = 0,
+    IK_CF_BOARD_RAM,
+    IK_CF_BOARD_BANKED
+} ik_cf_board;
 
 typedef struct ik_cf_identity {
     size_t size;
     uint32_t crc32;
+    const char *name;
+    unsigned board;
 } ik_cf_identity;
 
 static uint32_t ik_cf_crc32(const uint8_t *data, size_t size)
@@ -69,27 +80,12 @@ static int ik_cf_firmware_crc_allowed(unsigned role, uint32_t crc)
     return role < 2u && crc == production[role];
 }
 
-static const ik_cf_identity ik_cf_standard_carts[] = {
-    {2048u, UINT32_C(0xff4768b0)}, /* Videocart 1 */
-    {2048u, UINT32_C(0x1570934b)}, /* Videocart 2 */
-    {3072u, UINT32_C(0x65fdfe49)}, /* Video Whizball */
-    {4096u, UINT32_C(0xa1ae99be)}  /* Pro Football */
-};
-
-static const ik_cf_identity ik_cf_nonstandard_carts[] = {
-    {2048u, UINT32_C(0x4d42b296)}, /* Maze, RAM board */
-    {2048u, UINT32_C(0x0a948b61)}, /* Maze alternate dump, RAM board */
-    {3072u, UINT32_C(0x9238d6ce)}, /* Hangman, RAM board */
-    {3072u, UINT32_C(0x3a386e79)}, /* Ordtavling, RAM board */
-    {4096u, UINT32_C(0x87752425)}, /* Rat' Mal, RAM board */
-    {6144u, UINT32_C(0x04fb6dce)}, /* Chess/Schach, RAM board */
-    {262144u, UINT32_C(0xa1ecbd58)}, /* multicart, banked board */
-    {262144u, UINT32_C(0xad4ebe3f)}  /* earlier multicart, banked */
-};
+#define IMPARTIALKID_CHANNEL_F_IDENTITY_TYPES
+#include "channel_f_catalog.h"
 
 #ifdef IK_CHANNEL_F_TEST_IDENTITIES
 static const ik_cf_identity ik_cf_test_carts[] = {
-    {64u, UINT32_C(0xd710605a)}
+    {64u, UINT32_C(0xd710605a), "test", IK_CF_BOARD_ROM_ONLY}
 };
 #endif
 
@@ -103,13 +99,76 @@ static int ik_cf_identity_matches(const ik_cf_identity *table, size_t count,
     return 0;
 }
 
-static int ik_cf_tables_are_disjoint(void);
+static int ik_cf_identity_sets_overlap(const ik_cf_identity *a, size_t a_count,
+                                       const ik_cf_identity *b, size_t b_count)
+{
+    size_t i;
+    for (i = 0u; i < a_count; ++i) {
+        if (ik_cf_identity_matches(b, b_count, a[i].size, a[i].crc32)) return 1;
+    }
+    return 0;
+}
+
+static int ik_cf_tables_are_disjoint(void)
+{
+    if (ik_cf_identity_sets_overlap(ik_cf_standard_carts, IK_CF_STANDARD_CART_COUNT,
+            ik_cf_nonstandard_carts, IK_CF_NONSTANDARD_CART_COUNT)) return 0;
+#ifdef IK_CHANNEL_F_TEST_IDENTITIES
+    if (ik_cf_identity_sets_overlap(ik_cf_test_carts,
+            sizeof(ik_cf_test_carts) / sizeof(ik_cf_test_carts[0]),
+            ik_cf_standard_carts, IK_CF_STANDARD_CART_COUNT) ||
+        ik_cf_identity_sets_overlap(ik_cf_test_carts,
+            sizeof(ik_cf_test_carts) / sizeof(ik_cf_test_carts[0]),
+            ik_cf_nonstandard_carts, IK_CF_NONSTANDARD_CART_COUNT)) return 0;
+#endif
+    return 1;
+}
+
+static ik_cf_cart_result ik_cf_identity_decision(int tables_disjoint, size_t size,
+                                                 uint32_t crc)
+{
+    if (size == 0u) return IK_CF_CART_MALFORMED;
+    if (!tables_disjoint) return IK_CF_CART_INTERNAL_FAULT;
+    if (ik_cf_identity_matches(ik_cf_nonstandard_carts,
+            IK_CF_NONSTANDARD_CART_COUNT, size, crc)) {
+        return IK_CF_CART_UNSUPPORTED_BOARD;
+    }
+#ifdef IK_CHANNEL_F_TEST_IDENTITIES
+    if (ik_cf_identity_matches(ik_cf_test_carts,
+            sizeof(ik_cf_test_carts) / sizeof(ik_cf_test_carts[0]), size, crc)) {
+        return IK_CF_CART_SUPPORTED;
+    }
+#endif
+    if (size > IK_CHANNEL_F_MAX_CART_SIZE) return IK_CF_CART_TOO_LARGE;
+    if (ik_cf_identity_matches(ik_cf_standard_carts,
+            IK_CF_STANDARD_CART_COUNT, size, crc)) {
+        return IK_CF_CART_SUPPORTED;
+    }
+    return IK_CF_CART_UNKNOWN_BOARD;
+}
+
+static ik_cf_cart_result ik_cf_classify_identity(size_t size, uint32_t crc)
+{
+    return ik_cf_identity_decision(ik_cf_tables_are_disjoint(), size, crc);
+}
+
+static const char *ik_cf_identity_board_reason(size_t size, uint32_t crc)
+{
+    size_t i;
+    for (i = 0u; i < IK_CF_NONSTANDARD_CART_COUNT; ++i) {
+        if (ik_cf_nonstandard_carts[i].size != size ||
+            ik_cf_nonstandard_carts[i].crc32 != crc) continue;
+        if (ik_cf_nonstandard_carts[i].board == IK_CF_BOARD_RAM) return "RAM board";
+        if (ik_cf_nonstandard_carts[i].board == IK_CF_BOARD_BANKED) return "banked board";
+        return NULL;
+    }
+    return NULL;
+}
 
 static ik_cf_cart_result ik_cf_classify_cart(const uint8_t *data, size_t size)
 {
     uint32_t crc;
     if (data == NULL || size == 0u) return IK_CF_CART_MALFORMED;
-    if (!ik_cf_tables_are_disjoint()) return IK_CF_CART_UNKNOWN_BOARD;
     if (size >= 4u && ((data[0] == 'P' && data[1] == 'K') ||
         (data[0] == 'N' && data[1] == 'E' && data[2] == 'S' && data[3] == 0x1a) ||
         (data[0] == '7' && data[1] == 'z' && data[2] == 0xbc && data[3] == 0xaf) ||
@@ -120,43 +179,7 @@ static ik_cf_cart_result ik_cf_classify_cart(const uint8_t *data, size_t size)
     }
     if (size > IK_CF_SCAN_LIMIT) return IK_CF_CART_TOO_LARGE;
     crc = ik_cf_crc32(data, size);
-    if (ik_cf_identity_matches(ik_cf_nonstandard_carts,
-        sizeof(ik_cf_nonstandard_carts) / sizeof(ik_cf_nonstandard_carts[0]), size, crc)) {
-        return IK_CF_CART_UNSUPPORTED_BOARD;
-    }
-#ifdef IK_CHANNEL_F_TEST_IDENTITIES
-    if (ik_cf_identity_matches(ik_cf_test_carts,
-        sizeof(ik_cf_test_carts) / sizeof(ik_cf_test_carts[0]), size, crc)) {
-        return IK_CF_CART_SUPPORTED;
-    }
-#endif
-    if (size > IK_CHANNEL_F_MAX_CART_SIZE) return IK_CF_CART_TOO_LARGE;
-    if (ik_cf_identity_matches(ik_cf_standard_carts,
-        sizeof(ik_cf_standard_carts) / sizeof(ik_cf_standard_carts[0]), size, crc)) {
-        return IK_CF_CART_SUPPORTED;
-    }
-    return IK_CF_CART_UNKNOWN_BOARD;
-}
-
-static int ik_cf_tables_are_disjoint(void)
-{
-    size_t i;
-    for (i = 0u; i < sizeof(ik_cf_standard_carts) / sizeof(ik_cf_standard_carts[0]); ++i) {
-        if (ik_cf_identity_matches(ik_cf_nonstandard_carts,
-            sizeof(ik_cf_nonstandard_carts) / sizeof(ik_cf_nonstandard_carts[0]),
-            ik_cf_standard_carts[i].size, ik_cf_standard_carts[i].crc32)) return 0;
-    }
-#ifdef IK_CHANNEL_F_TEST_IDENTITIES
-    for (i = 0u; i < sizeof(ik_cf_test_carts) / sizeof(ik_cf_test_carts[0]); ++i) {
-        if (ik_cf_identity_matches(ik_cf_standard_carts,
-                sizeof(ik_cf_standard_carts) / sizeof(ik_cf_standard_carts[0]),
-                ik_cf_test_carts[i].size, ik_cf_test_carts[i].crc32) ||
-            ik_cf_identity_matches(ik_cf_nonstandard_carts,
-                sizeof(ik_cf_nonstandard_carts) / sizeof(ik_cf_nonstandard_carts[0]),
-                ik_cf_test_carts[i].size, ik_cf_test_carts[i].crc32)) return 0;
-    }
-#endif
-    return 1;
+    return ik_cf_classify_identity(size, crc);
 }
 
 #endif
