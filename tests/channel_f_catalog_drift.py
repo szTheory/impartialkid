@@ -261,6 +261,21 @@ class CatalogDriftTest(unittest.TestCase):
                 header.exists(), "generator wrote a header for an injected name"
             )
 
+    def test_line_ending_only_drift_is_refused(self):
+        with tempfile.TemporaryDirectory(prefix="impartialkid-catalog-") as directory:
+            rendered, header, docs = render(CATALOG, directory)
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            header.write_bytes(header.read_bytes().rstrip(b"\n"))
+            checked = run_generator(
+                "--catalog", CATALOG, "--header", header, "--docs", docs, "--check"
+            )
+            self.assertEqual(checked.returncode, 1, checked.stderr)
+            self.assertIn(
+                "differs only in line endings or a trailing newline",
+                checked.stderr,
+                "trailing newline drift",
+            )
+
     def test_prose_counts_and_no_blended_total(self):
         texts = {
             name: (ROOT / name).read_text(encoding="utf-8") for name in PROSE_FILES

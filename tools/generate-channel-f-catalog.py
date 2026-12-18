@@ -427,6 +427,10 @@ def compare(path, expected, encoding):
     if actual == expected:
         return
     difference = first_difference(expected, actual)
+    if difference is None:
+        raise Refusal(
+            f"{path}: differs only in line endings or a trailing newline"
+        )
     line, expected_line, actual_line = difference
     raise Refusal(
         f"{path} differs at line {line}: expected {expected_line!r}, observed {actual_line!r}"
