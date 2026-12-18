@@ -7,6 +7,7 @@ arguments select test classes, as with unittest.
 """
 
 import ast
+import copy
 import importlib.util
 import json
 import os
@@ -140,8 +141,8 @@ GEN_BOUNDS = {
 }
 GEN_CARTS = {
     name: PROGRAM.ljust(size, pad)
-    for name, size, pad in (("videocart-1", 2048, b"\x2b"), ("video-whizball", 3072, b"\x2c"),
-                            ("pro-football", 4096, b"\x2d"))
+    for name, size, pad in (("videocart-1", 2048, b"\x2b"), ("videocart-2", 2048, b"\x2e"),
+                            ("video-whizball", 3072, b"\x2c"), ("pro-football", 4096, b"\x2d"))
 }
 
 
@@ -197,6 +198,18 @@ class Workspace:
         self.titles = generated_titles()
         for name, data in GEN_CARTS.items():
             (self.media / "carts" / f"{name}.bin").write_bytes(data)
+        self.catalog = self.root / "catalog" / "channel_f_catalog.json"
+        self.catalog.parent.mkdir()
+        entries = [
+            {"admitted": True, "board": "rom_only",
+             "crc32": f"{zlib.crc32(data):08x}", "description": name,
+             "exclusion_reason": None, "name": name.replace("-", "_"),
+             "size": len(data), "slot": "std"}
+            for name, data in GEN_CARTS.items()
+        ]
+        self.catalog.write_text(json.dumps(
+            {"schema": "impartialkid-channel-f-catalog-v1", "entries": entries},
+            indent=2, sort_keys=True) + "\n", encoding="utf-8")
         self.core = Path(core or CORE)
         self.digest = hashlib.sha256(self.core.read_bytes()).hexdigest()
         for patch in (mock.patch.object(CHECK, "CHECKOUT_ROOT", self.root),
@@ -205,10 +218,56 @@ class Workspace:
             patch.start()
             test.addCleanup(patch.stop)
 
-    def run(self, *extra, core=None, digest=None, media=None, report=None, title="all"):
+    def batch_row(self, key, status="calibrated", categories=(), **overrides):
+        """A scratch manifest row matching one generated cart."""
+        data = GEN_CARTS[key]
+        calibrated = status == "calibrated"
+        row = {
+            "key": key,
+            "label": key.title(),
+            "file": f"{key}.bin",
+            "catalog": key.replace("-", "_"),
+            "identity": {"size": len(data), "crc32": f"{zlib.crc32(data):08x}"},
+            "bounds": {
+                "status": status,
+                "frames": 40,
+                "max_first_cart_fetch_frame": 1,
+                "first_cart_fetch_address": "0802",
+                "max_first_mixed_frame": 1,
+                "press": [0, 1, 0] if calibrated else [8, 0, 0],
+                "press_frame": 20,
+                "press_hold": 3 if calibrated else 20,
+                "max_response_frames": 20,
+                "response_required": calibrated,
+            },
+            "checkpoint": f"{key} checkpoint",
+            "categories": list(categories),
+        }
+        if calibrated:
+            row["calibration"] = {
+                "source": "observed", "core_sha256": "a" * 64,
+                "date": "2026-12-18", "route": "generated media",
+                "observed": {"first_mixed_frame": 1, "response_frames": 0},
+            }
+        row.update(overrides)
+        return row
+
+    def batch_manifest(self, rows):
+        """Write a scratch batch manifest and return its path."""
+        path = self.root / "replay-batch-test.json"
+        path.write_text(json.dumps(
+            {"schema": "impartialkid-replay-batch-v1", "batch": "batch-test",
+             "titles": rows}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return path
+
+    def run(self, *extra, core=None, digest=None, media=None, report=None, title="all",
+            batch=None, catalog=None):
         argv = ["--core", str(core or self.core), "--sha256", digest or self.digest,
                 "--media", str(media or self.media), "--report", str(report or self.reports),
-                "--title", title, *extra]
+                "--title", title]
+        if batch is not None:
+            argv += ["--batch", str(batch), "--catalog", str(catalog or self.catalog)]
+        argv += list(extra)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = CHECK.main(argv)
@@ -505,6 +564,104 @@ class RunThroughTests(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
+class BatchTests(unittest.TestCase):
+    def base_rows(self, workspace):
+        return [workspace.batch_row("videocart-1", "calibrated", ["panel_key"]),
+                workspace.batch_row("videocart-2", "calibrated", ["two_player"])]
+
+    def test_batch_runs_calibrated_and_structural_rows_with_a_summary(self):
+        workspace = Workspace(self)
+        rows = [workspace.batch_row("videocart-1", "calibrated", ["panel_key"]),
+                workspace.batch_row("videocart-2", "structural", ["two_player"])]
+        path = workspace.batch_manifest(rows)
+        code, out, err = workspace.run(batch=path, catalog=workspace.catalog)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(out.splitlines(),
+                         ["videocart-1: pass", "videocart-2: structural-only"])
+        files = {file.name: file for file in workspace.report_files()}
+        self.assertEqual(sorted(files), ["report-summary.json", "report-videocart-1.json",
+                                         "report-videocart-2.json"])
+        summary = json.loads(files["report-summary.json"].read_text())
+        self.assertEqual(summary["batch"], "batch-test")
+        self.assertEqual(summary["titles"],
+                         {"total": 2, "calibrated": 1, "structural": 1,
+                          "pass": 1, "violations": 0, "structural_only": 1})
+        structural = json.loads(files["report-videocart-2.json"].read_text())
+        self.assertEqual((structural["bounds_status"], structural["result"],
+                          structural["violations"]),
+                         ("structural", "structural-only", []))
+        calibrated = json.loads(files["report-videocart-1.json"].read_text())
+        self.assertEqual((calibrated["bounds_status"], calibrated["result"]),
+                         ("calibrated", "pass"))
+        for name, file in files.items():
+            with self.subTest(name):
+                self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+                raw = file.read_bytes()
+                self.assertNotIn(b"frame_sha256", raw)
+                for cart in GEN_CARTS.values():
+                    windows = {cart[i:i + 9] for i in range(len(cart) - 8)}
+                    self.assertFalse([w for w in windows if w in raw])
+        self.assertEqual(stat.S_IMODE(workspace.reports.stat().st_mode), 0o700)
+
+    def test_manifest_refusals_name_the_row_or_the_document(self):
+        workspace = Workspace(self)
+        base = {"schema": "impartialkid-replay-batch-v1", "batch": "batch-test"}
+
+        def document(rows):
+            return {**base, "titles": rows}
+
+        def mutated(change):
+            rows = copy.deepcopy(self.base_rows(workspace))
+            change(rows)
+            return document(rows)
+
+        cases = {
+            "duplicate key": (mutated(lambda rows: rows[1].update(key="videocart-1")),
+                              "videocart-1"),
+            "duplicate file": (mutated(lambda rows: rows[1].update(file="videocart-1.bin")),
+                               "videocart-2"),
+            "unknown catalog": (mutated(lambda rows: rows[0].update(catalog="nope")),
+                                "videocart-1"),
+            "identity mismatch": (mutated(
+                lambda rows: rows[0]["identity"].update(size=2047)), "videocart-1"),
+            "calibrated without calibration": (mutated(
+                lambda rows: rows[0].pop("calibration")), "videocart-1"),
+            "structural with calibration": (mutated(
+                lambda rows: rows[0]["bounds"].update(status="structural")), "videocart-1"),
+            "missing category coverage": (mutated(
+                lambda rows: [row.update(categories=[]) for row in rows]), "videocart-2"),
+            "file traversal": (mutated(
+                lambda rows: rows[0].update(file="../escape.bin")), "videocart-1"),
+        }
+        for name, (manifest, token) in cases.items():
+            with self.subTest(name):
+                path = workspace.root / "case.json"
+                path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                                encoding="utf-8")
+                code, _, err = workspace.run(batch=path, catalog=workspace.catalog)
+                self.assertEqual(code, 1, err)
+                self.assertTrue(err.startswith("refused: "), err)
+                self.assertIn(token, err)
+        self.assertEqual(workspace.report_files(), [])
+
+        malformed = workspace.root / "malformed.json"
+        malformed.write_text("{", encoding="utf-8")
+        code, _, err = workspace.run(batch=malformed, catalog=workspace.catalog)
+        self.assertEqual(code, 1, err)
+        self.assertIn(str(malformed), err)
+        oversized = workspace.root / "oversized.json"
+        oversized.write_bytes(b"x" * (1024 * 1024 + 1))
+        code, _, err = workspace.run(batch=oversized, catalog=workspace.catalog)
+        self.assertEqual(code, 1, err)
+        self.assertIn(str(oversized), err)
+        empty = workspace.root / "empty.json"
+        empty.write_text(json.dumps(document([]), indent=2, sort_keys=True) + "\n",
+                         encoding="utf-8")
+        code, _, err = workspace.run(batch=empty, catalog=workspace.catalog)
+        self.assertEqual(code, 1, err)
+        self.assertIn(str(empty), err)
+
+
 class InputAssertionReportingTests(unittest.TestCase):
     def test_a_pass_says_when_input_was_not_asserted(self):
         workspace = Workspace(self)
@@ -520,9 +677,10 @@ class InputAssertionReportingTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(out.splitlines(), ["videocart-1: pass"])
 
-    def test_only_videocart_1_asserts_its_input_response(self):
+    def test_only_the_videocart_titles_assert_their_input_response(self):
         for name, title in CHECK.TITLES.items():
-            self.assertEqual(title["bounds"]["response_required"], name == "videocart-1", name)
+            self.assertEqual(title["bounds"]["response_required"],
+                             name in {"videocart-1", "videocart-2"}, name)
 
     def test_frames_override_recomputes_the_response_window(self):
         workspace = Workspace(self)

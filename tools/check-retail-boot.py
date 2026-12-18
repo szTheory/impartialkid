@@ -39,7 +39,19 @@ def load_trace_tool():
     return module
 
 
+def load_manifest_tool():
+    """Load the manifest validator by path, registering it before execution."""
+    name = "replay_manifest"
+    path = Path(__file__).resolve().with_name("replay_manifest.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 TRACE = load_trace_tool()
+replay_manifest = load_manifest_tool()
 
 CHECKOUT_ROOT = Path(__file__).resolve().parents[1]
 CART_BASE = 0x0800
@@ -55,62 +67,22 @@ FIRMWARE = (
 )
 
 
-def structural_bounds(frames):
-    return {
-        "frames": frames,
-        "max_first_cart_fetch_frame": frames,
-        "first_cart_fetch_address": None,
-        "max_first_mixed_frame": frames,
-        "press": (PANEL_START, 0, 0),
-        "press_frame": frames // 2,
-        "press_hold": PRESS_HOLD_FRAMES,
-        "max_response_frames": frames - frames // 2,
-        "response_required": False,
-    }
+def default_batch():
+    """The committed batch manifest, resolved against the current checkout."""
+    return CHECKOUT_ROOT / "catalog" / "replay-batch-1.json"
 
 
-# This is a three-title replay set, not the admitted set. Sizes and CRC-32
-# values come from the generated standard table in
-# src/host/libretro/channel_f_catalog.h.
-# Videocart 1 and Pro Football use limits observed on the pinned core: the
-# cartridge was first fetched at 0x0802 on frame 1. The mixed-frame limits
-# allow margin beyond the observed frames 78 (Videocart 1) and 158 (Pro Football).
-# Videocart 1 bounds the Start response at 60 frames, observed at 44.
-# Video Whizball keeps the earlier boot limit based on the completed court at 293.
-TITLES = {
-    "videocart-1": {
-        "label": "Videocart 1", "file": "videocart-1.bin",
-        "size": 2048, "crc": 0xff4768b0,
-        "bounds": {
-            **structural_bounds(240),
-            "max_first_cart_fetch_frame": 1,
-            "first_cart_fetch_address": 0x0802,
-            "max_first_mixed_frame": 100,
-            "max_response_frames": 60,
-            "response_required": True,
-        },
-    },
-    "video-whizball": {
-        "label": "Video Whizball", "file": "video-whizball.bin",
-        "size": 3072, "crc": 0x65fdfe49,
-        "bounds": {
-            **structural_bounds(300),
-            "max_first_cart_fetch_frame": 1,
-            "first_cart_fetch_address": 0x0802,
-            "max_first_mixed_frame": 293,
-        },
-    },
-    "pro-football": {
-        "label": "Pro Football", "file": "pro-football.bin",
-        "size": 4096, "crc": 0xa1ae99be,
-        "bounds": {
-            **structural_bounds(240),
-            "max_first_cart_fetch_frame": 1,
-            "first_cart_fetch_address": 0x0802,
-            "max_first_mixed_frame": 200,
-        },
-    },
-}
+def default_catalog():
+    """The committed catalog that every manifest row must agree with."""
+    return CHECKOUT_ROOT / "catalog" / "channel_f_catalog.json"
+
+
+# This is the committed four-title batch, not the admitted set. Each row's
+# identity comes from catalog/channel_f_catalog.json and its bounds and
+# calibration provenance from catalog/replay-batch-1.json. --batch reloads
+# another manifest; a structural row is an observation and never a pass.
+TITLES = replay_manifest.titles_from_batch(
+    replay_manifest.load_batch(default_batch(), default_catalog()))
 
 
 class Refusal(Exception):
@@ -318,6 +290,10 @@ def build_parser():
     parser.add_argument("--frames", type=int, metavar="1..600")
     parser.add_argument("--observe", action="store_true",
                         help="record measurements without asserting the bounds")
+    parser.add_argument("--batch", type=Path,
+                        help="replay batch manifest to run instead of the committed default")
+    parser.add_argument("--catalog", type=Path,
+                        help="catalog a batch manifest is validated against")
     return parser
 
 
@@ -325,8 +301,20 @@ def parse(argv):
     options = build_parser().parse_args(argv)
     if not re.fullmatch(r"[0-9a-f]{64}", options.sha256):
         raise UsageError("--sha256 must be a lowercase 64-digit SHA-256")
-    if options.title != "all" and options.title not in TITLES:
-        raise UsageError("--title must be all or one of " + ", ".join(TITLES))
+    if options.batch is not None and options.frames is not None:
+        raise UsageError("--frames is accepted only without --batch")
+    batch = None
+    if options.batch is not None:
+        try:
+            batch = replay_manifest.load_batch(
+                options.batch, options.catalog or default_catalog())
+        except replay_manifest.Refusal as error:
+            raise Refusal(str(error)) from None
+        known = replay_manifest.titles_from_batch(batch)
+    else:
+        known = TITLES
+    if options.title != "all" and options.title not in known:
+        raise UsageError("--title must be all or one of " + ", ".join(known))
     if options.frames is not None:
         if not options.observe:
             raise UsageError("--frames is accepted only with --observe")
@@ -334,11 +322,12 @@ def parse(argv):
             raise UsageError("--frames must be between 1 and 600")
     media = options.media or CHECKOUT_ROOT / ".local" / "deck-retail-comparison"
     report = options.report or CHECKOUT_ROOT / ".local" / "retail-boot" / "retail-checks"
-    return options, media, safe_report_dir(report)
+    return options, media, safe_report_dir(report), batch
 
 
 def run_title(core, options, name, title, images, pin):
     bounds = {**title["bounds"], "cart_size": title["size"]}
+    status = title.get("bounds_status", "calibrated")
     frames = bounds["frames"]
     press_frame = bounds["press_frame"]
     if options.observe and options.frames is not None:
@@ -360,17 +349,29 @@ def run_title(core, options, name, title, images, pin):
         raise Refusal(f"native boot failed: {error}") from None
     if any(digest != pin for digest in digests):
         raise Refusal("the core changed during the run")
-    if options.observe:
+    if status == "structural":
         if observed["frames_completed"] != frames or observed["stop_reason"] != "frame":
             raise Refusal(f"{title['label']} did not complete {frames} frames")
         violations = []
+        result = "structural-only"
+    elif options.observe:
+        if observed["frames_completed"] != frames or observed["stop_reason"] != "frame":
+            raise Refusal(f"{title['label']} did not complete {frames} frames")
+        violations = []
+        result = "observed"
     else:
         violations = evaluate(observed, bounds)
+        result = "pass" if not violations else "violations"
     document = {
         "core_sha256": pin,
         "title": name,
         "identity": {"size": title["size"], "crc32": f"{title['crc']:08x}"},
-        "mode": "observe" if options.observe else "assert",
+        "mode": "observe" if options.observe or status == "structural" else "assert",
+        "bounds_status": status,
+        "checkpoint": title.get("checkpoint"),
+        "categories": list(title.get("categories", [])),
+        "calibration": title.get("calibration"),
+        "result": result,
         "measured": observed,
         "bounds": {key: list(value) if isinstance(value, tuple) else value
                    for key, value in bounds.items()},
@@ -381,20 +382,24 @@ def run_title(core, options, name, title, images, pin):
 
 def main(argv=None):
     try:
-        options, media, report_dir = parse(sys.argv[1:] if argv is None else argv)
+        options, media, report_dir, batch = parse(sys.argv[1:] if argv is None else argv)
     except UsageError as error:
         print(f"usage: {error}", file=sys.stderr)
         return 2
+    except Refusal as error:
+        print(f"refused: {error}", file=sys.stderr)
+        return 1
     try:
         core_bytes = read_bounded(options.core, MAX_CORE_BYTES)
         pin = check_core_pin(core_bytes, options.sha256)
         firmware = load_firmware(media)
-        names = list(TITLES) if options.title == "all" else [options.title]
-        carts = {name: load_cart(media, TITLES[name]) for name in names}
+        titles = replay_manifest.titles_from_batch(batch) if batch is not None else TITLES
+        names = list(titles) if options.title == "all" else [options.title]
+        carts = {name: load_cart(media, titles[name]) for name in names}
         documents = []
         with private_core_copy(core_bytes, pin) as core:
             for name in names:
-                document, violations = run_title(core, options, name, TITLES[name],
+                document, violations = run_title(core, options, name, titles[name],
                                                  [*firmware, carts[name]], pin)
                 documents.append((name, document, violations))
     except Refusal as error:
@@ -403,12 +408,20 @@ def main(argv=None):
     failed = False
     for name, document, violations in documents:
         write_report(report_dir, name, document)
-        print(f"{name}: {'observed' if options.observe else 'violations' if violations else 'pass'}")
-        if not options.observe and not document["bounds"]["response_required"]:
+        print(f"{name}: {document['result']}")
+        if document["result"] == "pass" and not document["bounds"]["response_required"]:
             print("  input: not asserted")
         for violation in violations:
             print(f"  {violation}", file=sys.stderr)
         failed = failed or bool(violations)
+    if batch is not None:
+        # report-summary.json is written through the same confined writer.
+        summary = replay_manifest.build_summary(
+            batch, pin, "observe" if options.observe else "assert",
+            [{"key": name, "bounds_status": document["bounds_status"],
+              "result": document["result"], "violations": violations}
+             for name, document, violations in documents])
+        write_report(report_dir, "summary", summary)
     return 1 if failed else 0
 
 

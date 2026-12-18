@@ -1,0 +1,160 @@
+{
+  "batch": "batch-1",
+  "schema": "impartialkid-replay-batch-v1",
+  "titles": [
+    {
+      "bounds": {
+        "first_cart_fetch_address": "0802",
+        "frames": 240,
+        "max_first_cart_fetch_frame": 1,
+        "max_first_mixed_frame": 100,
+        "max_response_frames": 60,
+        "press": [
+          8,
+          0,
+          0
+        ],
+        "press_frame": 120,
+        "press_hold": 20,
+        "response_required": true,
+        "status": "calibrated"
+      },
+      "calibration": {
+        "core_sha256": "71e2e6694125a6de3dd7a34fd0bc056b97ae6efce25544e13322067c80e4f708",
+        "date": "2026-12-18",
+        "observed": {
+          "first_mixed_frame": 78,
+          "response_frames": 44
+        },
+        "route": "Linux x86-64, amd64 container, native trace",
+        "source": "observed"
+      },
+      "catalog": "dsrtfox",
+      "categories": [
+        "panel_key"
+      ],
+      "checkpoint": "Cold boot shows `G?`; panel button 1 (TIME) shows `S?`; START clears the prompt and shows the green tank upper-left, blue tank lower-right and five mines.",
+      "file": "videocart-2.bin",
+      "identity": {
+        "crc32": "1570934b",
+        "size": 2048
+      },
+      "key": "videocart-2",
+      "label": "Videocart 2 (Desert Fox / Shooting Gallery)"
+    },
+    {
+      "bounds": {
+        "first_cart_fetch_address": "0802",
+        "frames": 240,
+        "max_first_cart_fetch_frame": 1,
+        "max_first_mixed_frame": 100,
+        "max_response_frames": 60,
+        "press": [
+          8,
+          0,
+          0
+        ],
+        "press_frame": 120,
+        "press_hold": 20,
+        "response_required": true,
+        "status": "calibrated"
+      },
+      "calibration": {
+        "core_sha256": "71e2e6694125a6de3dd7a34fd0bc056b97ae6efce25544e13322067c80e4f708",
+        "date": "2026-12-18",
+        "observed": {
+          "first_mixed_frame": 78,
+          "response_frames": 44
+        },
+        "route": "Linux x86-64, amd64 container, native trace",
+        "source": "observed"
+      },
+      "catalog": "tctactoe",
+      "categories": [
+        "panel_key"
+      ],
+      "checkpoint": "Panel TIME opens the game menu; the Tic-Tac-Toe grid appears. D-pad right moves the cursor; the hand's pull action places an X.",
+      "file": "videocart-1.bin",
+      "identity": {
+        "crc32": "ff4768b0",
+        "size": 2048
+      },
+      "key": "videocart-1",
+      "label": "Videocart 1"
+    },
+    {
+      "bounds": {
+        "first_cart_fetch_address": "0802",
+        "frames": 300,
+        "max_first_cart_fetch_frame": 1,
+        "max_first_mixed_frame": 293,
+        "max_response_frames": 150,
+        "press": [
+          8,
+          0,
+          0
+        ],
+        "press_frame": 150,
+        "press_hold": 20,
+        "response_required": false,
+        "status": "calibrated"
+      },
+      "calibration": {
+        "observed": {
+          "first_mixed_frame": 176
+        },
+        "route": "Recorded qualification evidence (Phase 6 retail boot); current-build probe first mixed 176 within bound 293",
+        "source": "recorded-evidence"
+      },
+      "catalog": "whizball",
+      "categories": [],
+      "checkpoint": "`GAME 14` red court appears; RetroPad B triggers the settings transition.",
+      "file": "video-whizball.bin",
+      "identity": {
+        "crc32": "65fdfe49",
+        "size": 3072
+      },
+      "key": "video-whizball",
+      "label": "Video Whizball"
+    },
+    {
+      "bounds": {
+        "first_cart_fetch_address": "0802",
+        "frames": 240,
+        "max_first_cart_fetch_frame": 1,
+        "max_first_mixed_frame": 200,
+        "max_response_frames": 120,
+        "press": [
+          8,
+          0,
+          0
+        ],
+        "press_frame": 120,
+        "press_hold": 20,
+        "response_required": false,
+        "status": "calibrated"
+      },
+      "calibration": {
+        "core_sha256": "71e2e6694125a6de3dd7a34fd0bc056b97ae6efce25544e13322067c80e4f708",
+        "date": "2026-12-18",
+        "observed": {
+          "first_mixed_frame": 158
+        },
+        "route": "Linux x86-64, amd64 container, native trace",
+        "source": "observed"
+      },
+      "catalog": "pfootbll",
+      "categories": [
+        "two_player"
+      ],
+      "checkpoint": "The field advances from `0:00` to the `4:00` lineup; a port 2 push makes the players react and the clock run.",
+      "file": "pro-football.bin",
+      "identity": {
+        "crc32": "a1ae99be",
+        "size": 4096
+      },
+      "key": "pro-football",
+      "label": "Pro Football"
+    }
+  ]
+}
