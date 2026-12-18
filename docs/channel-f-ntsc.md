@@ -147,6 +147,25 @@ typed state with four panel bits and eight bits per hand. Guest reads from
 port 4 return the column latch while the left hand is gated. Port 5 reads
 return the row and tone latch.
 
+### Save states and rewind
+
+Save slots and rewind were exercised through this core in an
+isolated RetroArch 1.14 container session on a workstation. A slot saved during play
+loaded back to the same court within the session and after quitting and
+relaunching the frontend; rewind stepped back across the screen change and play
+resumed. The measured cost was about 72 microseconds per save and 89
+microseconds per load (min/max 69–144 and 86–162 microseconds) for the
+36,176-byte state on an unoptimized workstation build; the exact line is
+recorded with the phase evidence.
+
+Run-ahead is unavailable under the profile-local `savestate_features =
+"serialized"` claim: the frontend logs `Run-Ahead unavailable` and disables it.
+A future tracked core-info file or a `deterministic` claim would require
+re-qualifying run-ahead. The Deck is unchecked, and the audible quality of
+rewind is pending a Deck check. Before a live session, check the frontend's
+auto save state and auto load state settings, and keep test states in an
+isolated directory.
+
 The v1.2.0-rc.1 release notes record a Steam Deck check of the rc.1 core with
 Video Whizball, Videocart 1 and Pro Football. That core predates the current
 sound envelope. Before claiming owner playability of a given build, run the
@@ -154,7 +173,8 @@ following bounded smoke procedure on the installed frontend:
 
 1. With rewind, run-ahead and fast-forward off, load Start Core and each
    supported ROM-only game you intend to qualify. Require recognizable content
-   within 10 seconds for each load.
+   within 10 seconds for each load. The save-state checks above use rewind on in
+   an isolated profile; do not enable it for this cadence and audio pass.
 2. Run the supported cartridge continuously for 60 seconds. Record the
    advertised cadence and frontend FPS at 15, 30 and 60 seconds. Each reading
    must be within the larger of 1 FPS or 2% of 60.5307 FPS.

@@ -550,11 +550,13 @@ RETRO_API unsigned retro_get_region(void)
     return RETRO_REGION_NTSC;
 }
 
-/* Core-info decision (Phase 19): no core-info metadata file ships. RetroArch
- * 1.14 treats a core without one as the deterministic savestate level, so
- * rewind and run-ahead are both offered by default. If a later phase ships a
- * file, it claims savestate_features = serialized only, never deterministic:
- * serialized permits rewind but disables run-ahead. */
+/* Core-info decision (Phase 19, measured): no tracked core-info metadata file
+ * ships. RetroArch 1.14 treats a core with a missing `.info` as
+ * savestate-disabled, so slots and rewind are refused without one. The
+ * isolated session therefore stages a profile-local `.info` claiming
+ * savestate_features = serialized. That claim permits rewind and slots and
+ * disables run-ahead. Any future tracked file and any deterministic claim are
+ * Phase 20 decisions. */
 RETRO_API size_t retro_serialize_size(void)
 {
     return ik_machine_state_size(core.machine);
