@@ -1505,7 +1505,9 @@ IK_STATE_FIELD_LIST(IK_STATE_ASSERT_IN_REGION, IK_STATE_ASSERT_IN_REGION_BLOCK)
     M(pending_audio) \
     M(pending_audio_count)
 /* Explicit alignment pads only. Never list a serialized field here: a real
- * field must go through IK_STATE_FIELD_LIST so the codec carries it. */
+ * field must go through IK_STATE_FIELD_LIST so the codec carries it. The type
+ * assert below rejects a typed field (an int, a uint16_t, ...) parked in a pad
+ * slot, which is what a same-size in-place reclamation looks like. */
 #define IK_STATE_PAD_MEMBERS(M) \
     M(ik_state_pad_scratchpad_align) \
     M(ik_state_pad_color_align) \
@@ -1522,6 +1524,14 @@ _Static_assert(0 IK_STATE_LAYOUT_MEMBERS(IK_STATE_LAYOUT_SIZE) ==
                    IK_STATE_REGION_BYTES,
                "serialized region has implicit padding: name it with an "
                "ik_state_pad_* member so a new field cannot hide in it");
+#define IK_STATE_ASSERT_PAD_TYPE(member) \
+    _Static_assert(_Generic(&((struct ik_machine *)0)->member, \
+                            unsigned char (*)[sizeof(((struct ik_machine *)0)->member)]: 1, \
+                            default: 0), \
+                   "serialized pad member is not a byte array: a real field " \
+                   "must go through IK_STATE_FIELD_LIST");
+IK_STATE_PAD_MEMBERS(IK_STATE_ASSERT_PAD_TYPE)
+#undef IK_STATE_ASSERT_PAD_TYPE
 #undef IK_STATE_LAYOUT_MEMBERS
 #undef IK_STATE_PAD_MEMBERS
 #undef IK_STATE_AUDIO_GROUP_MEMBERS
