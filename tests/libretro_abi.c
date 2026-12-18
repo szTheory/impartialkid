@@ -107,6 +107,8 @@ typedef struct core_api {
 typedef struct frontend_state {
     unsigned sequence, polls, inputs, videos, batches, scalars;
     unsigned poll_order, input_order, video_order, audio_order;
+    unsigned latency_events[8];
+    unsigned latency_event_count;
     bool accept_format, pressed, saw_xrgb8888;
     int callback_error;
     int descriptor_error;
@@ -135,6 +137,27 @@ static int fail(const char *message)
 {
     fprintf(stderr, "ASSERT_FAIL: %s\n", message);
     return 0;
+}
+
+/* Per-run callback stage log for the deterministic latency contract. A stage is
+ * appended only when it differs from the previous entry, so the original
+ * profile's twenty input_state calls collapse to one INPUT stage. */
+enum latency_stage {
+    LATENCY_STAGE_POLL = 1,
+    LATENCY_STAGE_INPUT,
+    LATENCY_STAGE_VIDEO,
+    LATENCY_STAGE_AUDIO_BATCH
+};
+
+static void record_latency_stage(unsigned stage)
+{
+    const unsigned capacity = (unsigned)(sizeof(frontend.latency_events) /
+                                         sizeof(frontend.latency_events[0]));
+    if (frontend.latency_event_count < capacity &&
+        (frontend.latency_event_count == 0u ||
+         frontend.latency_events[frontend.latency_event_count - 1u] != stage)) {
+        frontend.latency_events[frontend.latency_event_count++] = stage;
+    }
 }
 
 static bool RETRO_CALLCONV host_environment(unsigned command, void *data)
@@ -261,6 +284,7 @@ static void RETRO_CALLCONV host_log(enum retro_log_level level,
 
 static void RETRO_CALLCONV host_input_poll(void)
 {
+    record_latency_stage(LATENCY_STAGE_POLL);
     ++frontend.polls;
     frontend.poll_order = ++frontend.sequence;
 }
@@ -268,6 +292,7 @@ static void RETRO_CALLCONV host_input_poll(void)
 static int16_t RETRO_CALLCONV host_input_state(unsigned port, unsigned device,
                                                 unsigned index, unsigned id)
 {
+    record_latency_stage(LATENCY_STAGE_INPUT);
     ++frontend.inputs;
     frontend.input_order = ++frontend.sequence;
     if (port > 1u || device != RETRO_DEVICE_JOYPAD || index != 0u || id >= 32u) {
@@ -286,6 +311,7 @@ static void RETRO_CALLCONV host_video(const void *data, unsigned width,
         frontend.expected_width : FRAME_WIDTH;
     unsigned expected_height = frontend.expected_height != 0u ?
         frontend.expected_height : FRAME_HEIGHT;
+    record_latency_stage(LATENCY_STAGE_VIDEO);
     ++frontend.videos;
     frontend.video_order = ++frontend.sequence;
     if (data == NULL || width != expected_width || height != expected_height ||
@@ -325,6 +351,7 @@ static void RETRO_CALLCONV host_audio(int16_t left, int16_t right)
 static size_t RETRO_CALLCONV host_audio_batch(const int16_t *samples, size_t frames)
 {
     size_t index;
+    record_latency_stage(LATENCY_STAGE_AUDIO_BATCH);
     ++frontend.batches;
     frontend.audio_order = ++frontend.sequence;
     frontend.audio_frames = frames;
@@ -1055,6 +1082,7 @@ static void clear_capture(bool pressed)
     frontend.sequence = frontend.polls = frontend.inputs = frontend.videos = 0u;
     frontend.batches = frontend.scalars = 0u;
     frontend.poll_order = frontend.input_order = frontend.video_order = frontend.audio_order = 0u;
+    frontend.latency_event_count = 0u;
     frontend.audio_frames = 0u;
     frontend.callback_error = 0;
     frontend.pressed = pressed;
@@ -1181,6 +1209,183 @@ static int check_diagnostic_guest_stop(core_api *api, const uint8_t *image)
         return fail("stop before the first frame was not presented as black");
     }
     return 1;
+}
+
+/* Independent 64-bit audio oracles: literal constants from the timing model,
+ * never machine internals. Original profile uses 96000 * 29568 / 3579545;
+ * the IKD1 diagnostic profile uses 48000 * 1001 / 60000. */
+static uint64_t original_expected_samples(uint64_t frames)
+{
+    return frames * UINT64_C(96000) * UINT64_C(29568) / UINT64_C(3579545);
+}
+
+static uint64_t diagnostic_expected_samples(uint64_t frames)
+{
+    return frames * UINT64_C(48000) * UINT64_C(1001) / UINT64_C(60000);
+}
+
+static int assert_latency_run(void)
+{
+    if (frontend.callback_error != 0) {
+        return fail("latency contract run recorded a callback error");
+    }
+    if (frontend.polls != 1u) {
+        return fail("latency contract run did not poll input exactly once");
+    }
+    if (frontend.videos != 1u) {
+        return fail("latency contract run did not present exactly one video frame");
+    }
+    if (frontend.batches != 1u) {
+        return fail("latency contract run did not present exactly one audio batch");
+    }
+    if (frontend.scalars != 0u) {
+        return fail("latency contract run used scalar audio instead of a batch");
+    }
+    if (frontend.latency_event_count != 4u ||
+        frontend.latency_events[0] != LATENCY_STAGE_POLL ||
+        frontend.latency_events[1] != LATENCY_STAGE_INPUT ||
+        frontend.latency_events[2] != LATENCY_STAGE_VIDEO ||
+        frontend.latency_events[3] != LATENCY_STAGE_AUDIO_BATCH) {
+        return fail("latency contract callback order was not POLL, INPUT, VIDEO, AUDIO_BATCH");
+    }
+    if (!(frontend.poll_order < frontend.input_order &&
+          frontend.input_order < frontend.video_order &&
+          frontend.input_order < frontend.audio_order)) {
+        return fail("latency contract callback order stamps were not poll, input, video, batch");
+    }
+    return 1;
+}
+
+/* Deterministic, host-free latency contract: one video callback and one exact
+ * audio batch per run, pinned callback order, cumulative rational accounting,
+ * the stopped-guest path, and frame-index-equal input response. No clock,
+ * sleep or host-FPS value is read. */
+static int run_latency_contract(const char *module_path, const char *fixture_path,
+                                const char *directory)
+{
+    enum { CONTRACT_RUNS = 600 };
+    static const uint8_t setup[] = {0x20u, 0x00u, 0xb1u, 0x20u, 0xc0u, 0xb5u,
+                                    0x20u, 0x20u, 0xb0u};
+    uint8_t image[FIXTURE_SIZE];
+    static uint8_t stopping[FIXTURE_SIZE];
+    uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
+    uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
+    module_handle module = NULL;
+    core_api api;
+    struct retro_game_info game;
+    struct retro_game_info stopped_game;
+    uint64_t original_sum = 0u;
+    uint64_t diagnostic_sum = 0u;
+    unsigned logs;
+    unsigned run;
+    int initialized = 0;
+    int ok = 0;
+
+    if (!read_fixture(fixture_path, image)) {
+        return 0;
+    }
+    make_no_content_pair(psu1, psu2);
+    if (!write_file(directory, "sl31253.rom", psu1, sizeof(psu1)) ||
+        !write_file(directory, "sl31254.rom", psu2, sizeof(psu2))) {
+        return fail("latency contract could not write the generated firmware pair");
+    }
+    module = open_module(module_path);
+    if (module == NULL || !load_channel_api(module, &api)) {
+        (void)fail("latency contract module could not be loaded");
+        goto cleanup;
+    }
+    memset(&frontend, 0, sizeof(frontend));
+    if (!prepare_channel_frontend(directory, &api)) {
+        (void)fail("latency contract frontend did not accept Start Core support");
+        goto cleanup;
+    }
+    initialized = 1;
+
+    /* Original profile: 600 no-content frames, 792/793 samples each. */
+    if (!api.load(NULL)) {
+        (void)fail("latency contract original-profile firmware did not load");
+        goto cleanup;
+    }
+    logs = frontend.log_count;
+    for (run = 0u; run < (unsigned)CONTRACT_RUNS; ++run) {
+        clear_capture(false);
+        api.run();
+        if (!assert_latency_run()) goto cleanup;
+        if (frontend.audio_frames != 792u && frontend.audio_frames != 793u) {
+            (void)fail("latency contract original-profile batch was not 792 or 793 samples");
+            goto cleanup;
+        }
+        original_sum += (uint64_t)frontend.audio_frames;
+    }
+    if (original_sum != original_expected_samples(CONTRACT_RUNS)) {
+        (void)fail("latency contract original-profile cumulative samples missed the rational oracle");
+        goto cleanup;
+    }
+    if (frontend.log_count != logs) {
+        (void)fail("latency contract original-profile run logged a guest stop");
+        goto cleanup;
+    }
+
+    /* IKD1 diagnostic profile: 600 frames, 800/801 samples each. */
+    memset(&game, 0, sizeof(game));
+    game.data = image;
+    game.size = FIXTURE_SIZE;
+    frontend.expected_width = FRAME_WIDTH;
+    frontend.expected_height = FRAME_HEIGHT;
+    if (!api.load(&game)) {
+        (void)fail("latency contract diagnostic fixture did not load");
+        goto cleanup;
+    }
+    api.reset();
+    logs = frontend.log_count;
+    for (run = 0u; run < (unsigned)CONTRACT_RUNS; ++run) {
+        clear_capture(false);
+        api.run();
+        if (!assert_latency_run()) goto cleanup;
+        if (frontend.audio_frames != 800u && frontend.audio_frames != 801u) {
+            (void)fail("latency contract diagnostic batch was not 800 or 801 samples");
+            goto cleanup;
+        }
+        diagnostic_sum += (uint64_t)frontend.audio_frames;
+    }
+    if (diagnostic_sum != diagnostic_expected_samples(CONTRACT_RUNS)) {
+        (void)fail("latency contract diagnostic cumulative samples missed the rational oracle");
+        goto cleanup;
+    }
+    if (frontend.log_count != logs) {
+        (void)fail("latency contract diagnostic run logged a guest stop");
+        goto cleanup;
+    }
+
+    /* Stopped guest: one video and one silent 801-sample batch per run, the
+     * stop logged once, and no per-frame batch rule applied. */
+    memcpy(stopping, image, sizeof(stopping));
+    memset(stopping + 4u, 0xa4, sizeof(stopping) - 4u);
+    memcpy(stopping + 4u, setup, sizeof(setup));
+    memset(&stopped_game, 0, sizeof(stopped_game));
+    stopped_game.data = stopping;
+    stopped_game.size = sizeof(stopping);
+    if (!api.load(&stopped_game)) {
+        (void)fail("latency contract stopping image did not load");
+        goto cleanup;
+    }
+    logs = frontend.log_count;
+    clear_capture(false);
+    api.run();
+    if (!assert_latency_run()) goto cleanup;
+    clear_capture(false);
+    api.run();
+    if (!assert_latency_run() || frontend.audio_frames != 801u ||
+        frontend.log_count != logs + 1u ||
+        strstr(frontend.last_log, "guest stopped") == NULL) {
+        (void)fail("latency contract stopped guest did not present one video and one 801-sample batch");
+        goto cleanup;
+    }
+    ok = 1;
+cleanup:
+    if (initialized) api.deinit();
+    if (module != NULL) close_module(module);
+    return ok;
 }
 
 static int check_state_contract(core_api *api, const uint8_t *image)
@@ -1616,6 +1821,15 @@ int main(int argc, char **argv)
             return 0;
         }
         puts("not ok 1 - production firmware/cart identity and missing-media refusals");
+        return 1;
+    }
+    if (argc == 5 && strcmp(argv[1], "--latency-contract") == 0) {
+        int passed = run_latency_contract(argv[2], argv[3], argv[4]);
+        if (passed) {
+            puts("ok 1 - deterministic latency contract: one video and one exact audio batch per run, pinned callback order, and frame-index input response");
+            return 0;
+        }
+        puts("not ok 1 - deterministic latency contract: one video and one exact audio batch per run, pinned callback order, and frame-index input response");
         return 1;
     }
     if (argc != 3 || !read_fixture(argv[2], image)) {

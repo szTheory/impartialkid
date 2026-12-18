@@ -137,7 +137,7 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro")
     target_compile_definitions(libretro_abi PRIVATE IK_CHANNEL_F_TEST_IDENTITIES=1)
-    target_link_libraries(libretro_abi PRIVATE ${CMAKE_DL_LIBS})
+    target_link_libraries(libretro_abi PRIVATE impartialkid_machine ${CMAKE_DL_LIBS})
     ik_enable_warnings(libretro_abi)
 
     add_library(impartialkid_libretro_test SHARED src/host/libretro/core.c)
@@ -239,6 +239,14 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:impartialkid_libretro>"
             "${CMAKE_CURRENT_BINARY_DIR}/tests/production-media-refusal")
     set_tests_properties(production_media_refusal PROPERTIES TIMEOUT 120)
+
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests/latency-contract")
+    add_test(NAME latency_contract
+        COMMAND libretro_abi --latency-contract
+            "$<TARGET_FILE:impartialkid_libretro_test>"
+            "${IK_FIXTURE}"
+            "${CMAKE_CURRENT_BINARY_DIR}/tests/latency-contract")
+    set_tests_properties(latency_contract PROPERTIES TIMEOUT 180)
 
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         add_executable(libfuturo_source tests/libfuturo_consumer/main.c)
