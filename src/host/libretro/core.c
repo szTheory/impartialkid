@@ -550,23 +550,66 @@ RETRO_API unsigned retro_get_region(void)
     return RETRO_REGION_NTSC;
 }
 
+/* Core-info decision (Phase 19): no core-info metadata file ships. RetroArch
+ * 1.14 treats a core without one as the deterministic savestate level, so
+ * rewind and run-ahead are both offered by default. If a later phase ships a
+ * file, it claims savestate_features = serialized only, never deterministic:
+ * serialized permits rewind but disables run-ahead. */
 RETRO_API size_t retro_serialize_size(void)
 {
-    return 0u;
+    return ik_machine_state_size(core.machine);
+}
+
+/* One line per refusal: a constant format carrying only the constant operation
+ * label and the native status name, through the frontend log callback when the
+ * frontend provided one at retro_init, else stderr. Never a path, length or
+ * state bytes. */
+static void report_state_refusal(const char *operation, ik_status status)
+{
+    const char *name = ik_status_name(status);
+    if (core.log != NULL) {
+        core.log(RETRO_LOG_ERROR, "Impartialkid: %s refused: %s\n", operation, name);
+    } else {
+        fprintf(stderr, "Impartialkid: %s refused: %s\n", operation, name);
+    }
 }
 
 RETRO_API bool retro_serialize(void *data, size_t size)
 {
-    (void)data;
-    (void)size;
-    return false;
+    ik_status status;
+    if (data == NULL || size < IK_MACHINE_STATE_SIZE) {
+        report_state_refusal("state save", IK_STATUS_INVALID_ARGUMENT);
+        return false;
+    }
+    status = ik_machine_state_save(core.machine, data, size);
+    if (status != IK_STATUS_OK) {
+        report_state_refusal("state save", status);
+        return false;
+    }
+    /* The native save leaves a larger caller buffer's tail untouched; the ABI
+     * tail is the adapter's to zero, and only after a successful save. */
+    if (size > IK_MACHINE_STATE_SIZE) {
+        memset((uint8_t *)data + IK_MACHINE_STATE_SIZE, 0,
+               size - IK_MACHINE_STATE_SIZE);
+    }
+    return true;
 }
 
 RETRO_API bool retro_unserialize(const void *data, size_t size)
 {
-    (void)data;
-    (void)size;
-    return false;
+    ik_status status;
+    if (data == NULL || size < IK_MACHINE_STATE_SIZE) {
+        report_state_refusal("state load", IK_STATUS_INVALID_ARGUMENT);
+        return false;
+    }
+    /* The native loader is exact-size: pass the constant, never the host len,
+     * so a padded tail is ignored rather than refused. */
+    status = ik_machine_state_load(core.machine, data, IK_MACHINE_STATE_SIZE);
+    if (status != IK_STATUS_OK) {
+        report_state_refusal("state load", status);
+        return false;
+    }
+    return true;
 }
 
 RETRO_API void retro_cheat_reset(void)

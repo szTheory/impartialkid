@@ -1127,6 +1127,53 @@ static int check_diagnostic_guest_stop(core_api *api, const uint8_t *image)
     return 1;
 }
 
+static int check_state_contract(core_api *api)
+{
+    static uint8_t state[IK_MACHINE_STATE_SIZE];
+    static uint32_t expected_pixels[FRAME_PIXELS];
+    static int16_t expected_audio[STEREO_SAMPLES];
+    static size_t expected_frames;
+
+    if (api->serialize_size() != IK_MACHINE_STATE_SIZE) {
+        return fail("serialize size was not the native state size while content was loaded");
+    }
+    clear_capture(false);
+    api->run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+        return fail("state contract save frame did not present one picture and one audio batch");
+    }
+    if (!api->serialize(state, sizeof(state))) {
+        return fail("exact-size state save was refused");
+    }
+    clear_capture(false);
+    api->run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+        return fail("uninterrupted reference frame did not present one picture and one audio batch");
+    }
+    memcpy(expected_pixels, frontend.pixels, sizeof(expected_pixels));
+    memcpy(expected_audio, frontend.stereo, sizeof(expected_audio));
+    expected_frames = frontend.audio_frames;
+    if (!api->unserialize(state, sizeof(state))) {
+        return fail("exact-size state load was refused");
+    }
+    clear_capture(false);
+    api->run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+        frontend.audio_frames != expected_frames ||
+        memcmp(frontend.pixels, expected_pixels, sizeof(expected_pixels)) != 0 ||
+        memcmp(frontend.stereo, expected_audio, sizeof(expected_audio)) != 0) {
+        return fail("state load did not reproduce the uninterrupted next frame");
+    }
+    if (api->serialize_size() != IK_MACHINE_STATE_SIZE) {
+        return fail("serialize size changed across a load");
+    }
+    api->reset();
+    if (api->serialize_size() != IK_MACHINE_STATE_SIZE) {
+        return fail("serialize size changed across a reset");
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     uint8_t image[FIXTURE_SIZE], malformed[FIXTURE_SIZE];
@@ -1212,6 +1259,10 @@ int main(int argc, char **argv)
     frontend.log_available = 1;
     api.init();
     initialized = true;
+    if (api.serialize_size() != 0u) {
+        (void)fail("serialize size was reported before content was loaded");
+        goto cleanup;
+    }
     memset(&system_info, 0, sizeof(system_info));
     api.system_info(&system_info);
     if (system_info.library_name == NULL || system_info.library_version == NULL ||
@@ -1301,6 +1352,7 @@ int main(int argc, char **argv)
         goto cleanup;
     }
 
+    if (!check_state_contract(&api)) goto cleanup;
     if (!check_diagnostic_guest_stop(&api, image)) goto cleanup;
     game.data = image;
     if (!api.load(&game)) {
