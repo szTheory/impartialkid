@@ -1665,6 +1665,12 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
     const ik_cf_identity *second = NULL;
     uint8_t psu1[IK_CHANNEL_F_FIRMWARE_SIZE];
     uint8_t psu2[IK_CHANNEL_F_FIRMWARE_SIZE];
+    static uint8_t first_state[IK_MACHINE_STATE_SIZE];
+    static uint8_t before_state[IK_MACHINE_STATE_SIZE];
+    static uint8_t after_state[IK_MACHINE_STATE_SIZE];
+    static uint32_t replay_pixels[NO_CONTENT_WIDTH * NO_CONTENT_HEIGHT];
+    static int16_t replay_audio[STEREO_SAMPLES];
+    static size_t replay_frames;
     uint8_t *first_image = NULL;
     uint8_t *second_image = NULL;
     char first_name[64];
@@ -1673,6 +1679,7 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
     core_api api;
     struct retro_game_info first_game;
     struct retro_game_info second_game;
+    unsigned logs;
     size_t i;
     int initialized = 0;
     int ok = 0;
@@ -1734,6 +1741,37 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
         goto cleanup;
     }
 
+    /* Save at frame N, run to N+1, then restore and replay that next frame
+     * byte for byte. This is the deterministic save/replay pair EVID-05 needs
+     * at the ABI boundary. */
+    if (api.serialize_size() != IK_MACHINE_STATE_SIZE ||
+        !api.serialize(first_state, sizeof(first_state))) {
+        (void)fail("newly admitted identity state save was refused");
+        goto cleanup;
+    }
+    clear_capture(false);
+    api.run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+        (void)fail("newly admitted identity replay reference frame was incomplete");
+        goto cleanup;
+    }
+    memcpy(replay_pixels, frontend.pixels, sizeof(replay_pixels));
+    memcpy(replay_audio, frontend.stereo, sizeof(replay_audio));
+    replay_frames = frontend.audio_frames;
+    if (!api.unserialize(first_state, sizeof(first_state))) {
+        (void)fail("newly admitted identity state load was refused");
+        goto cleanup;
+    }
+    clear_capture(false);
+    api.run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u ||
+        frontend.audio_frames != replay_frames ||
+        memcmp(frontend.pixels, replay_pixels, sizeof(replay_pixels)) != 0 ||
+        memcmp(frontend.stereo, replay_audio, sizeof(replay_audio)) != 0) {
+        (void)fail("state load did not reproduce the admitted identity's next frame");
+        goto cleanup;
+    }
+
     memset(&second_game, 0, sizeof(second_game));
     second_game.path = second_name;
     second_game.data = second_image;
@@ -1746,6 +1784,31 @@ static int run_catalog_load_path(const char *module_path, const char *directory)
     api.run();
     if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
         (void)fail("second newly admitted identity did not present one picture and one audio batch");
+        goto cleanup;
+    }
+
+    /* A state saved under the first admitted cartridge must be refused under
+     * the second, logged once, and leave the running machine unchanged. */
+    if (!api.serialize(before_state, sizeof(before_state))) {
+        (void)fail("cross-cart before-state save was refused");
+        goto cleanup;
+    }
+    logs = frontend.log_count;
+    if (api.unserialize(first_state, sizeof(first_state)) ||
+        frontend.log_count != logs + 1u ||
+        strstr(frontend.last_log, "state_media") == NULL) {
+        (void)fail("cross-cart state was not refused with exactly one state-media diagnostic");
+        goto cleanup;
+    }
+    if (!api.serialize(after_state, sizeof(after_state)) ||
+        memcmp(before_state, after_state, sizeof(before_state)) != 0) {
+        (void)fail("cross-cart state refusal changed the running machine");
+        goto cleanup;
+    }
+    clear_capture(false);
+    api.run();
+    if (frontend.callback_error || frontend.videos != 1u || frontend.batches != 1u) {
+        (void)fail("machine did not keep running after a cross-cart state refusal");
         goto cleanup;
     }
 
