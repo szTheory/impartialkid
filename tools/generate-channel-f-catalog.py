@@ -74,6 +74,9 @@ CRC_PATTERN = re.compile(r"[0-9a-f]{8}")
 # C header embeds the name inside a string literal and the docs embed it inside
 # backticks, so the grammar is also the injection boundary for both artifacts.
 NAME_PATTERN = re.compile(r"[a-z0-9_]+")
+# The header renders the size as a `{size}u` literal; keep it inside the range
+# an unsigned int literal can represent.
+MAX_C_LITERAL_SIZE = 0xFFFFFFFF
 
 
 class Refusal(Exception):
@@ -233,8 +236,11 @@ def validate(document):
                 "(lowercase MAME identifier)"
             )
 
+        description = entry["description"]
+        if not isinstance(description, str) or not description:
+            raise Refusal(f"{name}: description must be a non-empty string")
         slot = entry["slot"]
-        if slot not in BOARD_BY_SLOT:
+        if not isinstance(slot, str) or slot not in BOARD_BY_SLOT:
             raise Refusal(f"{name}: unknown slot {slot!r}")
         if entry["board"] != BOARD_BY_SLOT[slot]:
             raise Refusal(
@@ -243,6 +249,10 @@ def validate(document):
         size = entry["size"]
         if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
             raise Refusal(f"{name}: size must be a positive integer")
+        if size > MAX_C_LITERAL_SIZE:
+            raise Refusal(
+                f"{name}: size {size} does not fit the generated C literal"
+            )
         crc_text = entry["crc32"]
         if not isinstance(crc_text, str) or not CRC_PATTERN.fullmatch(crc_text):
             raise Refusal(f"{name}: crc32 must be a lowercase 8-hex string")
@@ -250,9 +260,12 @@ def validate(document):
             raise Refusal(f"{name}: admitted must be a boolean")
         if entry["admitted"] != (slot == "std"):
             raise Refusal(f"{name}: admitted must equal slot == std")
-        if entry["admitted"] and entry["exclusion_reason"] is not None:
+        reason = entry["exclusion_reason"]
+        if reason is not None and not isinstance(reason, str):
+            raise Refusal(f"{name}: exclusion_reason must be a string or null")
+        if entry["admitted"] and reason is not None:
             raise Refusal(f"{name}: admitted entry has an exclusion reason")
-        if not entry["admitted"] and not entry["exclusion_reason"]:
+        if not entry["admitted"] and (not isinstance(reason, str) or not reason):
             raise Refusal(f"{name}: refused entry has no exclusion reason")
 
         key = (size, int(crc_text, 16))
@@ -320,6 +333,8 @@ def render_header(entries):
 
 
 def escape_cell(text):
+    if not isinstance(text, str):
+        raise Refusal(f"{text!r}: catalog cell text must be a string")
     return (
         text.replace("\\", "\\\\")
         .replace("|", "\\|")

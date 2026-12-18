@@ -276,6 +276,26 @@ class CatalogDriftTest(unittest.TestCase):
                 "trailing newline drift",
             )
 
+    def test_wrong_typed_fields_are_refused(self):
+        cases = (
+            ("slot", [], "unknown slot"),
+            ("description", 123, "description must be a non-empty string"),
+            ("exclusion_reason", [], "exclusion_reason must be a string or null"),
+        )
+        for field, value, message in cases:
+            document = read_catalog()
+            entry = next(entry for entry in document["entries"] if entry["admitted"])
+            entry[field] = value
+            with tempfile.TemporaryDirectory(
+                prefix="impartialkid-catalog-"
+            ) as directory:
+                scratch = Path(directory) / "channel_f_catalog.json"
+                write_catalog(scratch, document)
+                completed, _, _ = render(scratch, directory)
+                self.assertEqual(completed.returncode, 1, f"{field}: {completed.stderr}")
+                self.assertIn(message, completed.stderr, field)
+                self.assertIn(entry["name"], completed.stderr, field)
+
     def test_prose_counts_and_no_blended_total(self):
         texts = {
             name: (ROOT / name).read_text(encoding="utf-8") for name in PROSE_FILES
