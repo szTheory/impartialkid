@@ -140,6 +140,17 @@ if(BUILD_TESTING)
     target_link_libraries(libretro_abi PRIVATE impartialkid_machine ${CMAKE_DL_LIBS})
     ik_enable_warnings(libretro_abi)
 
+    # Catalog-wide admission sweep. It iterates only the generated arrays and
+    # deliberately does not define IK_CHANNEL_F_TEST_IDENTITIES.
+    add_executable(channel_f_catalog tests/channel_f_catalog.c)
+    target_include_directories(channel_f_catalog PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro")
+    target_link_libraries(channel_f_catalog PRIVATE impartialkid_machine)
+    ik_enable_warnings(channel_f_catalog)
+    add_test(NAME channel_f_catalog COMMAND channel_f_catalog)
+    set_tests_properties(channel_f_catalog PROPERTIES TIMEOUT 120)
+
     add_library(impartialkid_libretro_test SHARED src/host/libretro/core.c)
     target_include_directories(impartialkid_libretro_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -292,6 +303,51 @@ if(BUILD_TESTING)
         DEPENDS "latency_contract"
         TIMEOUT 180)
 
+    # Empty-catalog-table mutant: the generated standard count macro is
+    # rewritten to 0u in the build tree. Both generated headers are copied into
+    # the mutant directory so the quoted includes resolve to the mutant header
+    # beside them, and both are listed as target sources so CMake runs the
+    # custom command before compiling.
+    set(IK_CATALOG_MUTANT_DIR "${CMAKE_CURRENT_BINARY_DIR}/catalog-negative-control")
+    set(IK_CATALOG_MUTANT_HEADER "${IK_CATALOG_MUTANT_DIR}/channel_f_catalog.h")
+    set(IK_CATALOG_MUTANT_MEDIA "${IK_CATALOG_MUTANT_DIR}/channel_f_media.h")
+    add_custom_command(
+        OUTPUT "${IK_CATALOG_MUTANT_HEADER}" "${IK_CATALOG_MUTANT_MEDIA}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro/channel_f_catalog.h"
+            "-DMUTANT_SOURCE=${IK_CATALOG_MUTANT_HEADER}"
+            -DTRANSFORM_ONLY=ON
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/catalog_negative_control.cmake"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro/channel_f_media.h"
+            "${IK_CATALOG_MUTANT_MEDIA}"
+        DEPENDS
+            src/host/libretro/channel_f_catalog.h
+            src/host/libretro/channel_f_media.h
+            tests/catalog_negative_control.cmake
+        COMMENT "Generating the empty-catalog-table mutant"
+        VERBATIM
+    )
+    add_executable(channel_f_catalog_mutant
+        tests/channel_f_catalog.c
+        "${IK_CATALOG_MUTANT_HEADER}"
+        "${IK_CATALOG_MUTANT_MEDIA}")
+    target_include_directories(channel_f_catalog_mutant PRIVATE
+        "${IK_CATALOG_MUTANT_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/host/libretro")
+    target_link_libraries(channel_f_catalog_mutant PRIVATE impartialkid_machine)
+    ik_enable_warnings(channel_f_catalog_mutant)
+
+    add_test(NAME catalog_negative_control
+        COMMAND "${CMAKE_COMMAND}"
+            "-DPRODUCTION_EXECUTABLE=$<TARGET_FILE:channel_f_catalog>"
+            "-DMUTANT_EXECUTABLE=$<TARGET_FILE:channel_f_catalog_mutant>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/catalog_negative_control.cmake")
+    set_tests_properties(catalog_negative_control PROPERTIES
+        DEPENDS "channel_f_catalog"
+        TIMEOUT 120)
+
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         add_executable(libfuturo_source tests/libfuturo_consumer/main.c)
         target_link_libraries(libfuturo_source PRIVATE libfuturo::libfuturo)
@@ -389,7 +445,8 @@ if(BUILD_TESTING)
         production_media_refusal staged_diagnostic setup_steam_deck promote_rehearsal
         native_boot_trace retail_boot_checks machine_state
         state_fuzz state_negative_control
-        latency_contract latency_negative_control channel_f_catalog_drift)
+        latency_contract latency_negative_control
+        channel_f_catalog channel_f_catalog_drift catalog_negative_control)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         list(APPEND IK_REQUIRED_TESTS
             libfuturo_source libfuturo_relocated libfuturo_content_contract)
