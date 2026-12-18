@@ -378,13 +378,18 @@ if(BUILD_TESTING)
             $<TARGET_FILE:impartialkid_libretro>)
     set_tests_properties(retail_boot_checks PROPERTIES TIMEOUT 120)
 
+    add_test(NAME channel_f_catalog_drift
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/channel_f_catalog_drift.py)
+    set_tests_properties(channel_f_catalog_drift PROPERTIES TIMEOUT 120)
+
     set(IK_REQUIRED_TESTS
         channel_f_f8 channel_f_devices f8_reset_cart diagnostic_devices diagnostic_replay
         machine_rule_negative_control libretro_abi channel_f_no_content
         production_media_refusal staged_diagnostic setup_steam_deck promote_rehearsal
         native_boot_trace retail_boot_checks machine_state
         state_fuzz state_negative_control
-        latency_contract latency_negative_control)
+        latency_contract latency_negative_control channel_f_catalog_drift)
     if(IMPARTIALKID_ENABLE_LIBFUTURO)
         list(APPEND IK_REQUIRED_TESTS
             libfuturo_source libfuturo_relocated libfuturo_content_contract)
