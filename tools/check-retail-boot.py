@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Owner-local boot and input check for the three standard Channel F cartridges.
+"""Owner-local boot and input check for a three-title Channel F replay set.
 
 Pins the core by SHA-256 (there is no default pin), checks the firmware pair and
 each cartridge by exact size and CRC-32, then runs the core through its native
@@ -69,7 +69,9 @@ def structural_bounds(frames):
     }
 
 
-# Sizes and CRC-32 values come from the public standard cartridge table.
+# This is a three-title replay set, not the admitted set. Sizes and CRC-32
+# values come from the generated standard table in
+# src/host/libretro/channel_f_catalog.h.
 # Videocart 1 and Pro Football use limits observed on the pinned core: the
 # cartridge was first fetched at 0x0802 on frame 1. The mixed-frame limits
 # allow margin beyond the observed frames 78 (Videocart 1) and 158 (Pro Football).

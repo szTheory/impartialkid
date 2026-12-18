@@ -7,12 +7,9 @@ If you do not use RetroArch Flatpak together with ES-DE, follow the manual
 steps further down.
 
 Bring your own NTSC firmware and cartridge images. The project includes
-neither. The core admits four ROM-only cartridges:
-
-- Videocart 1
-- Videocart 2 (Desert Fox / Shooting Gallery)
-- Video Whizball
-- Pro Football
+neither. The core admits 35 standard ROM-only identities by exact file size and
+CRC-32; the [Channel F NTSC media policy](channel-f-ntsc.md) lists the identity
+table. Other cartridges are refused.
 
 Each release provides an archive and a `SHA256SUMS` file. The archive holds the
 libretro core, license notices, this documentation, an ES-DE template, the

@@ -99,12 +99,12 @@ ABI checks. The verifier job already ran those on the same bytes.
 
 ## Retained owner-local boot and input checks
 
-`tools/check-retail-boot.py` checks the three standard cartridges against a
-pinned core. The cartridges and their identity are the sizes and CRC-32 values
-in the standard cart table of `src/host/libretro/channel_f_media.h`: Videocart 1
-(2048 bytes, `ff4768b0`), Video Whizball (3072 bytes, `65fdfe49`) and Pro
-Football (4096 bytes, `a1ae99be`). The firmware pair must also match its
-public CRC-32 values.
+`tools/check-retail-boot.py` checks a three-title replay set against a pinned
+core, not the full admitted set. The identities are the sizes and CRC-32 values
+in the standard cart table of the generated
+`src/host/libretro/channel_f_catalog.h`: Videocart 1 (2048 bytes, `ff4768b0`),
+Video Whizball (3072 bytes, `65fdfe49`) and Pro Football (4096 bytes,
+`a1ae99be`). The firmware pair must also match its public CRC-32 values.
 
 Lay out the local media directory with `system/` holding `sl31253.rom` and
 `sl31254.rom`, and `carts/` holding `videocart-1.bin`, `video-whizball.bin` and

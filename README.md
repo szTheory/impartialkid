@@ -15,8 +15,8 @@ cartridge files. None are included.
 
 ## What works
 
-The core accepts four cartridges: Videocart 1, Video Whizball, Pro Football and
-Videocart 2 (Desert Fox / Shooting Gallery). Other cartridges are refused. The
+The core admits 35 standard ROM-only identities, matched by exact file size and
+CRC-32. Other cartridges are refused. The
 [release notes](https://github.com/szTheory/impartialkid/releases/tag/v1.3.0-rc.1)
 say what was checked for this build and where.
 
