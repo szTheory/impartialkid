@@ -31,6 +31,11 @@ struct ik_machine {
     uint8_t w;
     uint8_t isar;
     uint8_t scratchpad[IK_SCRATCHPAD_SIZE];
+    /* Named pad members make every implicit alignment hole inside the
+     * serialized region explicit, so no future state field can be inserted
+     * into padding without changing the region extent. See the layout
+     * assertion below the field list. They are not part of the wire format. */
+    uint8_t ik_state_pad_scratchpad_align[1];
     uint16_t pc0;
     uint16_t pc1;
     uint16_t dc0;
@@ -43,9 +48,12 @@ struct ik_machine {
     uint8_t x_latch;
     uint8_t y_latch;
     uint8_t color_latch;
+    uint8_t ik_state_pad_color_align[2];
     int tone_enabled;
     uint8_t tone_selector;
+    uint8_t ik_state_pad_tone_selector_align[1];
     uint16_t channel_f_tone_phase;
+    uint8_t ik_state_pad_tone_phase_align[4];
     uint64_t tone_envelope_remaining;
     uint64_t frame_phase_scaled;
     uint64_t channel_f_frame_cycles;
@@ -53,9 +61,12 @@ struct ik_machine {
     uint64_t audio_frame_remainder;
     uint8_t audio_wave_phase;
     uint8_t video[IK_VIDEO_BUFFER_SIZE];
+    uint8_t ik_state_pad_video_align[1];
     int16_t audio[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
+    uint8_t ik_state_pad_audio_count_align[4];
     size_t audio_count;
     int16_t pending_audio[IK_AUDIO_MAX_SAMPLES_PER_FRAME];
+    uint8_t ik_state_pad_pending_audio_count_align[6];
     size_t pending_audio_count;
     int has_completed_frame;
     /* IK_STOP_NONE until an instruction faults. */
@@ -1439,7 +1450,9 @@ _Static_assert(0 IK_STATE_FIELD_LIST(IK_STATE_SUM_FIELD, IK_STATE_SUM_BLOCK) +
  * 36152 is the LP64/LLP64 value for the project's 64-bit targets with
  * state_media_crc[3] immediately after image_loaded. A different value is a
  * format-version decision: update the codec and bump the version, never the
- * number. */
+ * number. Every alignment hole in this region is a named ik_state_pad_* member
+ * (asserted below), so an unlisted field cannot be added at a fixed size
+ * without changing this extent. */
 #define IK_STATE_REGION_BEGIN offsetof(struct ik_machine, accumulator)
 #define IK_STATE_REGION_END \
     (offsetof(struct ik_machine, fault) + \
@@ -1461,6 +1474,60 @@ _Static_assert(IK_STATE_REGION_BYTES == 36152u,
 IK_STATE_FIELD_LIST(IK_STATE_ASSERT_IN_REGION, IK_STATE_ASSERT_IN_REGION_BLOCK)
 #undef IK_STATE_ASSERT_IN_REGION
 #undef IK_STATE_ASSERT_IN_REGION_BLOCK
+
+/* Every byte of [accumulator, fault) is covered by a named member (including
+ * the explicit ik_state_pad_* members). The sum of the member sizes therefore
+ * equals the region extent, which proves the region has no implicit padding
+ * left for an unlisted field to hide in: adding a member anywhere in the
+ * region grows the extent and trips the pinned IK_STATE_REGION_BYTES assert. */
+#define IK_STATE_LAYOUT_MEMBERS(M) \
+    M(accumulator) \
+    M(w) \
+    M(isar) \
+    M(scratchpad) \
+    M(ik_state_pad_scratchpad_align) \
+    M(pc0) \
+    M(pc1) \
+    M(dc0) \
+    M(dc1) \
+    M(port_latches) \
+    M(input_pressed) \
+    M(channel_f_input) \
+    M(last_input_value) \
+    M(vram) \
+    M(x_latch) \
+    M(y_latch) \
+    M(color_latch) \
+    M(ik_state_pad_color_align) \
+    M(tone_enabled) \
+    M(tone_selector) \
+    M(ik_state_pad_tone_selector_align) \
+    M(channel_f_tone_phase) \
+    M(ik_state_pad_tone_phase_align) \
+    M(tone_envelope_remaining) \
+    M(frame_phase_scaled) \
+    M(channel_f_frame_cycles) \
+    M(audio_clock_phase) \
+    M(audio_frame_remainder) \
+    M(audio_wave_phase) \
+    M(video) \
+    M(ik_state_pad_video_align) \
+    M(audio) \
+    M(ik_state_pad_audio_count_align) \
+    M(audio_count) \
+    M(pending_audio) \
+    M(ik_state_pad_pending_audio_count_align) \
+    M(pending_audio_count) \
+    M(has_completed_frame) \
+    M(fault)
+#define IK_STATE_LAYOUT_SIZE(member) \
+    + sizeof(((struct ik_machine *)0)->member)
+_Static_assert(0 IK_STATE_LAYOUT_MEMBERS(IK_STATE_LAYOUT_SIZE) ==
+                   IK_STATE_REGION_BYTES,
+               "serialized region has implicit padding: name it with an "
+               "ik_state_pad_* member so a new field cannot hide in it");
+#undef IK_STATE_LAYOUT_SIZE
+#undef IK_STATE_LAYOUT_MEMBERS
 
 static void ik_state_put_le(uint8_t *out, uint64_t value, size_t bytes)
 {
