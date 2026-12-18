@@ -1453,9 +1453,12 @@ _Static_assert(0 IK_STATE_FIELD_LIST(IK_STATE_SUM_FIELD, IK_STATE_SUM_BLOCK) +
  * 36152 is the LP64/LLP64 value for the project's 64-bit targets with
  * state_media_crc[3] immediately after image_loaded. A different value is a
  * format-version decision: update the codec and bump the version, never the
- * number. Every alignment hole in this region is a named ik_state_pad_* member
- * (asserted below), so an unlisted field cannot be added at a fixed size
- * without changing this extent. */
+ * number. Every real member of this region is generated from
+ * IK_STATE_FIELD_LIST (asserted below), so a field added at a new position
+ * grows this extent; every alignment hole is a named ik_state_pad_* member.
+ * The only fixed-size way to add a real field is to reclaim a named pad, which
+ * requires editing the explicit pad list, never silently widening this
+ * extent. */
 #define IK_STATE_REGION_BEGIN offsetof(struct ik_machine, accumulator)
 #define IK_STATE_REGION_END \
     (offsetof(struct ik_machine, fault) + \
@@ -1478,59 +1481,53 @@ IK_STATE_FIELD_LIST(IK_STATE_ASSERT_IN_REGION, IK_STATE_ASSERT_IN_REGION_BLOCK)
 #undef IK_STATE_ASSERT_IN_REGION
 #undef IK_STATE_ASSERT_IN_REGION_BLOCK
 
-/* Every byte of [accumulator, fault) is covered by a named member (including
- * the explicit ik_state_pad_* members). The sum of the member sizes therefore
- * equals the region extent, which proves the region has no implicit padding
- * left for an unlisted field to hide in: adding a member anywhere in the
- * region grows the extent and trips the pinned IK_STATE_REGION_BYTES assert. */
-#define IK_STATE_LAYOUT_MEMBERS(M) \
-    M(accumulator) \
-    M(w) \
-    M(isar) \
-    M(scratchpad) \
-    M(ik_state_pad_scratchpad_align) \
-    M(pc0) \
-    M(pc1) \
-    M(dc0) \
-    M(dc1) \
-    M(port_latches) \
-    M(input_pressed) \
-    M(channel_f_input) \
-    M(last_input_value) \
-    M(vram) \
-    M(x_latch) \
-    M(y_latch) \
-    M(color_latch) \
-    M(ik_state_pad_color_align) \
-    M(tone_enabled) \
-    M(tone_selector) \
-    M(ik_state_pad_tone_selector_align) \
-    M(channel_f_tone_phase) \
-    M(ik_state_pad_tone_phase_align) \
-    M(tone_envelope_remaining) \
-    M(frame_phase_scaled) \
-    M(channel_f_frame_cycles) \
-    M(audio_clock_phase) \
-    M(audio_frame_remainder) \
-    M(audio_wave_phase) \
-    M(video) \
-    M(ik_state_pad_video_align) \
-    M(audio) \
-    M(ik_state_pad_audio_count_align) \
-    M(audio_count) \
-    M(pending_audio) \
-    M(ik_state_pad_pending_audio_count_align) \
-    M(pending_audio_count) \
-    M(has_completed_frame) \
-    M(fault)
+/* Every byte of [accumulator, fault) is accounted for by construction. Real
+ * members are generated from IK_STATE_FIELD_LIST, so a field cannot be added
+ * to the region without also appearing in the field list (and therefore being
+ * serialized). The only hand-maintained lists are the count-dependent audio
+ * groups, which the field list deliberately leaves out, and the explicit
+ * ik_state_pad_* members. The sum of all three equals the region extent,
+ * proving the region has no implicit padding left for an unlisted field to
+ * hide in. */
 #define IK_STATE_LAYOUT_SIZE(member) \
     + sizeof(((struct ik_machine *)0)->member)
+/* Real members are emitted straight from the field list: there is no separate
+ * hand-written list of real members to forget to update. */
+#define IK_STATE_LAYOUT_FIELD(ctype, member, bytes, rule, write_expr) \
+    IK_STATE_LAYOUT_SIZE(member)
+#define IK_STATE_LAYOUT_BLOCK(ctype, member, bytes, rule) \
+    IK_STATE_LAYOUT_SIZE(member)
+/* The audio groups are count-dependent: only `count` samples are serialized,
+ * so they are not individual entries in IK_STATE_FIELD_LIST. */
+#define IK_STATE_AUDIO_GROUP_MEMBERS(M) \
+    M(audio) \
+    M(audio_count) \
+    M(pending_audio) \
+    M(pending_audio_count)
+/* Explicit alignment pads only. Never list a serialized field here: a real
+ * field must go through IK_STATE_FIELD_LIST so the codec carries it. */
+#define IK_STATE_PAD_MEMBERS(M) \
+    M(ik_state_pad_scratchpad_align) \
+    M(ik_state_pad_color_align) \
+    M(ik_state_pad_tone_selector_align) \
+    M(ik_state_pad_tone_phase_align) \
+    M(ik_state_pad_video_align) \
+    M(ik_state_pad_audio_count_align) \
+    M(ik_state_pad_pending_audio_count_align)
+#define IK_STATE_LAYOUT_MEMBERS(M) \
+    IK_STATE_FIELD_LIST(IK_STATE_LAYOUT_FIELD, IK_STATE_LAYOUT_BLOCK) \
+    IK_STATE_AUDIO_GROUP_MEMBERS(M) \
+    IK_STATE_PAD_MEMBERS(M)
 _Static_assert(0 IK_STATE_LAYOUT_MEMBERS(IK_STATE_LAYOUT_SIZE) ==
                    IK_STATE_REGION_BYTES,
                "serialized region has implicit padding: name it with an "
                "ik_state_pad_* member so a new field cannot hide in it");
-#undef IK_STATE_LAYOUT_SIZE
 #undef IK_STATE_LAYOUT_MEMBERS
+#undef IK_STATE_PAD_MEMBERS
+#undef IK_STATE_AUDIO_GROUP_MEMBERS
+#undef IK_STATE_LAYOUT_BLOCK
+#undef IK_STATE_LAYOUT_FIELD
+#undef IK_STATE_LAYOUT_SIZE
 
 static void ik_state_put_le(uint8_t *out, uint64_t value, size_t bytes)
 {
