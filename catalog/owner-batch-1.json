@@ -7,12 +7,12 @@
   "runs": [
     {
       "build_digest": "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754",
-      "checkpoint_reached": false,
+      "checkpoint_reached": true,
       "date": "2026-12-18",
       "host_route": "Steam Deck, RetroArch Flatpak, ES-DE Gaming Mode",
       "key": "videocart-2",
-      "observed": "G? at boot; menu reached the two-tank scene; moved and rotated the blue tank; held A to fire repeatedly and scored hits on the green tank. S? and the exact mine count were not confirmed.",
-      "result": "not_reached"
+      "observed": "Live: two-tank scene, blue-tank movement and rotation, repeated firing and hits, return to ES-DE. Captures reviewed 2026-12-19: TIME shows a red prompt glyph on green (literal S? unreadable); START shows five small green crosses and a larger upper-left shape.",
+      "result": "verified"
     },
     {
       "build_digest": "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754",

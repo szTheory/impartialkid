@@ -312,8 +312,8 @@ The check exercises the reference and candidate through RetroArch on a
 virtual display. It looks for the red court, presses RetroPad B to check
 the settings transition, verifies clean exit at the frame limit, and
 repeats the candidate launch. On an Xbox-style pad, RetroPad B is physical
-Xbox A; hold it about a third of a second until the red score changes to 11
-(see [the control mapping](channel-f-ntsc.md#controls-and-installed-frontend-qualification)).
+Xbox A; wait for the red GAME 14 court to settle, then hold it until the red
+score changes to 11 (see [the control mapping](channel-f-ntsc.md#controls-and-installed-frontend-qualification)).
 It stores screenshots, logs, and separate
 frontend profiles under `.local/retail-boot/whizball-checks/`. Those profiles
 isolate controller settings, remaps, playlists, saves, and states from the

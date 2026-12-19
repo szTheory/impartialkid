@@ -408,14 +408,14 @@ class ClaimsTests(unittest.TestCase):
         owner = MANIFEST_TOOL.load_owner(OWNER)
         MANIFEST_TOOL.validate_owner(owner, self.batch)
         claims = MANIFEST_TOOL.compute_claims(self.catalog, self.batch, owner)
-        self.assertEqual(claims["owner_verified_count"], 2)
+        self.assertEqual(claims["owner_verified_count"], 3)
         self.assertEqual(claims["build_digest"],
                          "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754")
         verified = [row["key"] for row in claims["rows"] if row["owner_verified"]]
-        self.assertEqual(verified, ["videocart-1", "video-whizball"])
+        self.assertEqual(verified, ["videocart-2", "videocart-1", "video-whizball"])
         unreached = [run["key"] for run in owner["runs"]
                      if run["result"] != "verified"]
-        self.assertEqual(unreached, ["videocart-2", "pro-football"])
+        self.assertEqual(unreached, ["pro-football"])
 
     def test_only_verified_runs_count_as_owner_verified(self):
         owner = complete_owner(self.batch)

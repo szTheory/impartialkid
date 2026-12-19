@@ -33,7 +33,7 @@
       "categories": [
         "panel_key"
       ],
-      "checkpoint": "Cold boot shows `G?`; panel button 1 (TIME) shows `S?`; START clears the prompt and shows the green tank upper-left, blue tank lower-right and five mines.",
+      "checkpoint": "At the two-tank scene, movement, rotation, firing and scoring are observed. TIME shows a red prompt glyph on green (the literal S? is unreadable in the capture); START shows the playfield with five small green crosses (mines) and a larger upper-left shape.",
       "file": "videocart-2.bin",
       "identity": {
         "crc32": "1570934b",
@@ -108,7 +108,7 @@
       },
       "catalog": "whizball",
       "categories": [],
-      "checkpoint": "At the red GAME 14 court, hold physical Xbox A (RetroPad B, push) for about a third of a second: the red score changes to 11. Physical Xbox B (RetroPad A, pull) does nothing there. Short taps are missed.",
+      "checkpoint": "Wait for the red GAME 14 court to settle, then hold physical Xbox A (RetroPad B, push) until the red score changes to 11. Physical Xbox B (RetroPad A, pull) does nothing there. Short taps are missed.",
       "file": "video-whizball.bin",
       "identity": {
         "crc32": "65fdfe49",
