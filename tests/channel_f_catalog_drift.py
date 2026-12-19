@@ -441,8 +441,8 @@ class CatalogDriftTest(unittest.TestCase):
         dropped = text.replace("| Owner-verified |", "", 1)
         self.assertTrue(evidence_faults("dropped", dropped), "dropped column")
         blended = text.replace(
-            "Owner-verified: 0 titles",
-            "35 games playable. Owner-verified: 0 titles",
+            "Owner-verified: 1 titles",
+            "35 games playable. Owner-verified: 1 titles",
             1,
         )
         self.assertTrue(evidence_faults("blended", blended), "blended total")

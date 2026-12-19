@@ -33,14 +33,14 @@ zero while batch 1 is pending. The region records the four-title replay set; the
 <!-- BEGIN GENERATED: channel-f-replay-evidence -->
 Admitted: 35 standard ROM-only identities.
 Boot-checked: 4 titles in batch 1.
-Owner-verified: 0 titles (batch 1 pending).
+Owner-verified: 1 titles for build f5edd1d7.
 
 | Title | Length | CRC-32 | Admitted | Boot-checked | Owner-verified |
 |---|---:|---:|---|---|---|
-| Videocart 2 (Desert Fox / Shooting Gallery) (`videocart-2`) | 2048 | `1570934b` | yes | calibrated (build 71e2e669) | not yet |
-| Videocart 1 (`videocart-1`) | 2048 | `ff4768b0` | yes | calibrated (build 71e2e669) | not yet |
-| Video Whizball (`video-whizball`) | 3072 | `65fdfe49` | yes | boot-checked (recorded evidence) | not yet |
-| Pro Football (`pro-football`) | 4096 | `a1ae99be` | yes | calibrated (build 71e2e669) | not yet |
+| Videocart 2 (Desert Fox / Shooting Gallery) (`videocart-2`) | 2048 | `1570934b` | yes | calibrated (build 71e2e669) | not reached 2026-12-18 |
+| Videocart 1 (`videocart-1`) | 2048 | `ff4768b0` | yes | calibrated (build 71e2e669) | verified 2026-12-18 |
+| Video Whizball (`video-whizball`) | 3072 | `65fdfe49` | yes | boot-checked (recorded evidence) | not reached 2026-12-18 |
+| Pro Football (`pro-football`) | 4096 | `a1ae99be` | yes | calibrated (build 71e2e669) | not reached 2026-12-18 |
 <!-- END GENERATED: channel-f-replay-evidence -->
 
 Save states and rewind work through the core. A slot saved during play loads

@@ -1,8 +1,47 @@
 {
   "batch": "batch-1",
-  "build": null,
-  "host_route": null,
-  "runs": [],
+  "build": {
+    "core_sha256": "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754"
+  },
+  "host_route": "Steam Deck, RetroArch Flatpak, ES-DE Gaming Mode",
+  "runs": [
+    {
+      "build_digest": "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754",
+      "checkpoint_reached": false,
+      "date": "2026-12-18",
+      "host_route": "Steam Deck, RetroArch Flatpak, ES-DE Gaming Mode",
+      "key": "videocart-2",
+      "observed": "G? at boot; menu reached the two-tank scene; moved and rotated the blue tank; held A to fire repeatedly and scored hits on the green tank. S? and the exact mine count were not confirmed.",
+      "result": "not_reached"
+    },
+    {
+      "build_digest": "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754",
+      "checkpoint_reached": true,
+      "date": "2026-12-18",
+      "host_route": "Steam Deck, RetroArch Flatpak, ES-DE Gaming Mode",
+      "key": "videocart-1",
+      "observed": "G? at boot; LT reached the grid and 'Your turn.'; D-pad left and right moved the cursor; B placed an X; the computer played O and won; 'You lose, Turkey.'",
+      "result": "verified"
+    },
+    {
+      "build_digest": "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754",
+      "checkpoint_reached": false,
+      "date": "2026-12-18",
+      "host_route": "Steam Deck, RetroArch Flatpak, ES-DE Gaming Mode",
+      "key": "video-whizball",
+      "observed": "The red GAME 14 court appeared; repeated A presses left it at GAME 14. The settings transition was not observed.",
+      "result": "not_reached"
+    },
+    {
+      "build_digest": "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754",
+      "checkpoint_reached": false,
+      "date": "2026-12-18",
+      "host_route": "Steam Deck, RetroArch Flatpak, ES-DE Gaming Mode",
+      "key": "pro-football",
+      "observed": "The timer reached 4:00; a play was seen after pressing Right, but the press's causality was not established. One controller only, so port 2 was untested.",
+      "result": "not_reached"
+    }
+  ],
   "schema": "impartialkid-owner-batch-v1",
-  "status": "pending"
+  "status": "complete"
 }

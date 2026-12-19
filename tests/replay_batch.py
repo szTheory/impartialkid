@@ -288,22 +288,30 @@ class OwnerResultsTests(unittest.TestCase):
     def setUp(self):
         self.batch = MANIFEST_TOOL.load_batch(MANIFEST, CATALOG)
 
-    def test_committed_pending_template_validates(self):
+    def test_committed_owner_results_validate(self):
         document = MANIFEST_TOOL.load_owner(OWNER)
         self.assertEqual(document["schema"], OWNER_SCHEMA)
         self.assertEqual(document["batch"], "batch-1")
-        self.assertEqual(document["status"], "pending")
-        self.assertIsNone(document["build"])
-        self.assertIsNone(document["host_route"])
-        self.assertEqual(document["runs"], [])
+        self.assertEqual(document["status"], "complete")
+        self.assertEqual(document["build"]["core_sha256"],
+                         "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754")
+        self.assertTrue(document["host_route"])
+        self.assertEqual({run["key"] for run in document["runs"]},
+                         {row["key"] for row in self.batch["titles"]})
         self.assertEqual(
             MANIFEST_TOOL.validate_owner(document, self.batch), document)
 
-    def test_pending_template_is_canonical_json(self):
+    def test_a_pending_owner_file_validates(self):
+        pending = {"schema": OWNER_SCHEMA, "batch": "batch-1", "status": "pending",
+                   "build": None, "host_route": None, "runs": []}
+        self.assertEqual(
+            MANIFEST_TOOL.validate_owner(pending, self.batch), pending)
+
+    def test_committed_owner_results_are_canonical_json(self):
         expected = json.dumps(read_owner(), indent=2, sort_keys=True) + "\n"
         self.assertEqual(OWNER.read_bytes(), expected.encode("utf-8"))
 
-    def test_pending_template_carries_no_private_path(self):
+    def test_committed_owner_results_carry_no_private_path(self):
         raw = OWNER.read_bytes()
         self.assertLess(len(raw), 1024 * 1024)
         text = raw.decode("ascii")
@@ -383,8 +391,9 @@ class ClaimsTests(unittest.TestCase):
         self.batch = MANIFEST_TOOL.load_batch(MANIFEST, CATALOG)
         self.catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
 
-    def test_pending_template_counts_nothing_as_owner_verified(self):
-        owner = MANIFEST_TOOL.load_owner(OWNER)
+    def test_pending_owner_file_counts_nothing_as_owner_verified(self):
+        owner = {"schema": OWNER_SCHEMA, "batch": "batch-1", "status": "pending",
+                 "build": None, "host_route": None, "runs": []}
         MANIFEST_TOOL.validate_owner(owner, self.batch)
         claims = MANIFEST_TOOL.compute_claims(self.catalog, self.batch, owner)
         self.assertEqual(claims["admitted_count"], 35)
@@ -394,6 +403,19 @@ class ClaimsTests(unittest.TestCase):
         self.assertIsNone(claims["build_digest"])
         self.assertEqual(len(claims["rows"]), 4)
         self.assertFalse({"total", "supported", "playable", "work"} & set(claims))
+
+    def test_committed_results_count_only_verified_runs(self):
+        owner = MANIFEST_TOOL.load_owner(OWNER)
+        MANIFEST_TOOL.validate_owner(owner, self.batch)
+        claims = MANIFEST_TOOL.compute_claims(self.catalog, self.batch, owner)
+        self.assertEqual(claims["owner_verified_count"], 1)
+        self.assertEqual(claims["build_digest"],
+                         "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754")
+        verified = [row["key"] for row in claims["rows"] if row["owner_verified"]]
+        self.assertEqual(verified, ["videocart-1"])
+        unreached = [run["key"] for run in owner["runs"]
+                     if run["result"] != "verified"]
+        self.assertEqual(unreached, ["videocart-2", "video-whizball", "pro-football"])
 
     def test_only_verified_runs_count_as_owner_verified(self):
         owner = complete_owner(self.batch)
