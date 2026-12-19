@@ -121,21 +121,21 @@ since Gaming Mode may see a different PATH. Cartridge names with spaces work.
 Names containing a double quote, dollar sign or backtick are not supported by
 the command.
 
-## Upgrade from v1.2.0-rc.1 and roll back
+## Upgrade from v1.3.0-rc.1 and roll back
 
 ### Upgrade
 
-These steps are for RetroArch Flatpak with ES-DE. If you installed rc.1 another
+These steps are for RetroArch Flatpak with ES-DE. If you installed v1.3.0-rc.1 another
 way, for example into a standalone or EmuDeck RetroArch, use
 [Install by hand](#install-by-hand-without-retroarch-flatpak) instead. It keeps
-the rc.1 core as `impartialkid_libretro.so.backup`. Copy that file back to roll
+the v1.3.0-rc.1 core as `impartialkid_libretro.so.backup`. Copy that file back to roll
 back.
 
 1. Quit RetroArch and ES-DE.
 2. Move the earlier download aside, then download and verify the new version as
    described above.
 3. In the same terminal, run the setup tool with `--replace`. Without that
-   option the tool refuses to overwrite the rc.1 core and changes nothing.
+   option the tool refuses to overwrite the v1.3.0-rc.1 core and changes nothing.
 
        python3 "$ROOT/tools/setup-steam-deck.py" "$ARCHIVE" --sha256 "$EXPECTED_ARCHIVE_SHA256" --replace
 
@@ -150,7 +150,7 @@ back.
 
 If a different core with the same name sits in a directory that ES-DE searches
 before the Flatpak one, setup refuses even with `--replace`. Move that file
-yourself. This version's tool cannot install the rc.1 archive, and `--recover` handles only
+yourself. This version's tool cannot install the v1.3.0-rc.1 archive, and `--recover` handles only
 interrupted runs, so use the steps below to go back.
 
 ### Roll back

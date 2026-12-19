@@ -5,7 +5,7 @@ C. It runs original NTSC Channel F software as a libretro core.
 
 ## Get it
 
-[v1.3.0-rc.1](https://github.com/szTheory/impartialkid/releases/tag/v1.3.0-rc.1)
+[v1.4.0-rc.1](https://github.com/szTheory/impartialkid/releases/tag/v1.4.0-rc.1)
 is a prerelease for Linux x86-64. Follow the
 [Steam Deck install guide](docs/steam-deck.md), which covers RetroArch Flatpak
 with ES-DE, upgrading, rolling back and installing by hand.
@@ -17,7 +17,7 @@ cartridge files. None are included.
 
 The core admits 35 standard ROM-only identities, matched by exact file size and
 CRC-32. Other cartridges are refused. The
-[release notes](https://github.com/szTheory/impartialkid/releases/tag/v1.3.0-rc.1)
+[release notes](https://github.com/szTheory/impartialkid/releases/tag/v1.4.0-rc.1)
 say what was checked for this build and where.
 
 Admission is an identity match. Boot-checked is a bounded harness observation.

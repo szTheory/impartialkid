@@ -231,15 +231,18 @@ recorded with the phase evidence.
 Run-ahead is unavailable under the profile-local `savestate_features =
 "serialized"` claim: the frontend logs `Run-Ahead unavailable` and disables it.
 A future tracked core-info file or a `deterministic` claim would require
-re-qualifying run-ahead. The Deck is unchecked, and the audible quality of
-rewind is pending a Deck check. Before a live session, check the frontend's
-auto save state and auto load state settings, and keep test states in an
-isolated directory.
+re-qualifying run-ahead. The v1.3.0-rc.1 release records a Steam Deck save-state
+check through the regular ES-DE entry: a slot saved during play loaded back
+within the session and after relaunching, and rewind stepped back through play.
+The audible quality of rewind is still pending a scored check. Before a live
+session, check the frontend's auto save state and auto load state settings, and
+keep test states in an isolated directory.
 
-The v1.2.0-rc.1 release notes record a Steam Deck check of the rc.1 core with
-Video Whizball, Videocart 1 and Pro Football. That core predates the current
-sound envelope. Before claiming owner playability of a given build, run the
-following bounded smoke procedure on the installed frontend:
+The v1.3.0-rc.1 release notes record a Steam Deck check on Video Whizball:
+save, load, relaunch-then-load and rewind through the regular ES-DE entry. That
+check predates this candidate's core. Before claiming owner playability of a
+given build, run the following bounded smoke procedure on the installed
+frontend:
 
 1. With rewind, run-ahead and fast-forward off, load Start Core and each
    supported ROM-only game you intend to qualify. Require recognizable content
