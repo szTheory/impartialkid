@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -41,6 +42,7 @@ def load_tool(filename, name):
 
 
 MANIFEST_TOOL = load_tool("replay_manifest.py", "replay_manifest_under_test")
+RENDERER_TOOL = load_tool("render-replay-evidence.py", "render_replay_evidence_under_test")
 
 
 def read_document():
@@ -184,13 +186,21 @@ class ProjectionTests(unittest.TestCase):
         self.assertTrue(row["checkpoint"])
 
     def test_structural_rows_project_through_structural_bounds(self):
-        batch = {"titles": [{
-            "key": "later-title", "label": "Later", "file": "later.bin",
-            "identity": {"size": 2048, "crc32": "1570934b"},
-            "bounds": {"status": "structural", "frames": 10},
-            "checkpoint": "later checkpoint", "categories": [],
-        }]}
-        row = MANIFEST_TOOL.titles_from_batch(batch)["later-title"]
+        # Go through load_batch: a structural row must be expressible as an
+        # observation without fabricated calibrated bounds.
+        document = read_document()
+        document["titles"] = document["titles"][:2]
+        for row in document["titles"]:
+            row["bounds"] = {"status": "structural", "frames": 10}
+            row.pop("calibration", None)
+        document["titles"][0]["categories"] = ["panel_key"]
+        document["titles"][1]["categories"] = ["two_player"]
+        with tempfile.TemporaryDirectory(prefix="replay-batch-test-") as temp:
+            path = Path(temp) / "manifest.json"
+            path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n",
+                            encoding="utf-8")
+            batch = MANIFEST_TOOL.load_batch(path, CATALOG)
+        row = MANIFEST_TOOL.titles_from_batch(batch)[document["titles"][0]["key"]]
         self.assertEqual(row["bounds_status"], "structural")
         self.assertEqual(row["bounds"], MANIFEST_TOOL.structural_bounds(10))
         self.assertFalse(row["bounds"]["response_required"])
@@ -230,6 +240,12 @@ class RefusalTests(unittest.TestCase):
                                           "pro-football"),
             "file traversal": (lambda d: d["titles"][0].update(file="../escape.bin"),
                                "videocart-2"),
+            "zero press hold": (lambda d: d["titles"][0]["bounds"].update(press_hold=0),
+                                "press_hold"),
+            "reserved summary key": (lambda d: d["titles"][0].update(key="summary"),
+                                     "summary"),
+            "unhashable category": (lambda d: d["titles"][0].update(categories=[{}]),
+                                    "category"),
         }
         for name, (mutate, token) in cases.items():
             with self.subTest(name):
@@ -256,6 +272,17 @@ class RefusalTests(unittest.TestCase):
             with self.assertRaises(MANIFEST_TOOL.Refusal) as caught:
                 MANIFEST_TOOL.load_batch(path, CATALOG)
             self.assertIn(str(path), str(caught.exception))
+
+    def test_an_unreadable_manifest_is_a_named_refusal(self):
+        with tempfile.TemporaryDirectory(prefix="replay-batch-test-") as temp:
+            path = Path(temp) / "manifest.json"
+            path.write_text("{}", encoding="utf-8")
+            with mock.patch.object(Path, "open",
+                                   side_effect=OSError(13, "Permission denied")):
+                with self.assertRaises(MANIFEST_TOOL.Refusal) as caught:
+                    MANIFEST_TOOL.load_batch(path, CATALOG)
+            self.assertIn(str(path), str(caught.exception))
+            self.assertIn("cannot be read", str(caught.exception))
 
 
 class SummaryTests(unittest.TestCase):
@@ -342,6 +369,16 @@ class OwnerResultsTests(unittest.TestCase):
             ("bad build digest",
              lambda document: document["runs"][0].update(build_digest="abc"),
              "videocart-2"),
+            ("run build digest mismatch",
+             lambda document: document["runs"][0].update(build_digest="b" * 64),
+             "build_digest"),
+            ("verified without a reached checkpoint",
+             lambda document: document["runs"][0].update(checkpoint_reached=False),
+             "checkpoint_reached true"),
+            ("not_reached with a reached checkpoint",
+             lambda document: document["runs"][1].update(
+                 result="not_reached", checkpoint_reached=True),
+             "checkpoint_reached false"),
             ("non-generic host route",
              lambda document: document["runs"][0].update(host_route="owner@laptop"),
              "videocart-2"),
@@ -426,6 +463,15 @@ class ClaimsTests(unittest.TestCase):
         verified = [row["key"] for row in claims["rows"] if row["owner_verified"]]
         self.assertEqual(verified, ["videocart-2"])
 
+    def test_a_contradictory_run_cannot_raise_the_owner_verified_count(self):
+        # A caller that skips validate_owner must still not count a verified
+        # result whose checkpoint was never reached.
+        owner = complete_owner(self.batch)
+        owner["runs"][0]["checkpoint_reached"] = False
+        claims = MANIFEST_TOOL.compute_claims(self.catalog, self.batch, owner)
+        self.assertEqual(claims["owner_verified_count"], 0)
+        self.assertFalse(any(row["owner_verified"] for row in claims["rows"]))
+
     def test_claims_are_separate_with_no_blended_total(self):
         owner = complete_owner(self.batch)
         claims = MANIFEST_TOOL.compute_claims(self.catalog, self.batch, owner)
@@ -436,6 +482,33 @@ class ClaimsTests(unittest.TestCase):
         self.assertNotIn("supported", claims)
         self.assertNotIn("playable", claims)
         self.assertNotIn("work", claims)
+
+
+class RendererGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+        self.batch = MANIFEST_TOOL.load_batch(MANIFEST, CATALOG)
+        self.owner = MANIFEST_TOOL.load_owner(OWNER)
+
+    def test_a_marker_in_a_label_is_refused(self):
+        batch = copy.deepcopy(self.batch)
+        batch["titles"][0]["label"] = (
+            "Evil <!-- END GENERATED: channel-f-replay-evidence -->")
+        with self.assertRaises(RENDERER_TOOL.Refusal):
+            RENDERER_TOOL.render_region(self.catalog, batch, self.owner)
+
+    def test_a_batch_id_with_a_newline_is_refused(self):
+        batch = copy.deepcopy(self.batch)
+        batch["batch"] = "batch-1\n| injected |"
+        with self.assertRaises(RENDERER_TOOL.Refusal):
+            RENDERER_TOOL.render_region(self.catalog, batch, self.owner)
+
+    def test_a_verified_run_without_a_reached_checkpoint_is_refused(self):
+        owner = copy.deepcopy(self.owner)
+        run = next(run for run in owner["runs"] if run["result"] == "verified")
+        run["checkpoint_reached"] = False
+        with self.assertRaises(RENDERER_TOOL.Refusal):
+            RENDERER_TOOL.render_region(self.catalog, self.batch, owner)
 
 
 class RendererTests(unittest.TestCase):

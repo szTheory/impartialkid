@@ -28,6 +28,7 @@ PANEL_START = 0x08
 PRESS_HOLD_FRAMES = 20
 CART_BASE = 0x0800
 KEY_PATTERN = re.compile(r"[a-z0-9-]+")
+BATCH_PATTERN = re.compile(r"[a-z0-9-]+")
 CRC_PATTERN = re.compile(r"[0-9a-f]{8}")
 ADDRESS_PATTERN = re.compile(r"[0-9a-f]{4}")
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
@@ -88,8 +89,12 @@ def _read_bounded(path, label):
     path = Path(path)
     if not path.is_file():
         raise Refusal(f"{path}: {label} is missing")
-    with path.open("rb") as source:
-        raw = source.read(MAX_MANIFEST_BYTES + 1)
+    try:
+        with path.open("rb") as source:
+            raw = source.read(MAX_MANIFEST_BYTES + 1)
+    except OSError as error:
+        raise Refusal(
+            f"{path}: {label} cannot be read ({error.strerror or error})") from error
     if len(raw) > MAX_MANIFEST_BYTES:
         raise Refusal(f"{path}: {label} is larger than {MAX_MANIFEST_BYTES} bytes")
     return raw
@@ -123,6 +128,10 @@ def _validate_bounds(key, bounds, size):
     frames = bounds.get("frames")
     if not _is_integer(frames) or not MIN_FRAMES <= frames <= MAX_FRAMES:
         raise Refusal(f"{key}: frames must be between {MIN_FRAMES} and {MAX_FRAMES}")
+    # A structural row is an observation. Only its status and frame budget are
+    # meaningful; the projection replaces every calibrated bound below.
+    if status == "structural":
+        return
     press = bounds.get("press")
     if not isinstance(press, list) or len(press) != 3 or not all(
             _is_integer(value) and 0 <= value <= 255 for value in press):
@@ -152,6 +161,8 @@ def _validate_bounds(key, bounds, size):
         raise Refusal(f"{key}: max_response_frames must be between 0 and {frames - press_frame}")
     if not isinstance(bounds.get("response_required"), bool):
         raise Refusal(f"{key}: response_required must be a boolean")
+    if bounds["response_required"] and hold == 0:
+        raise Refusal(f"{key}: a response-required row needs a non-zero press_hold")
 
 
 def _validate_calibration(key, calibration):
@@ -184,6 +195,8 @@ def _validate_title(index, row, entries):
     key = row.get("key")
     if not isinstance(key, str) or not KEY_PATTERN.fullmatch(key):
         raise Refusal(f"titles[{index}]: key must match [a-z0-9-]+")
+    if key == "summary":
+        raise Refusal(f"{key}: title key summary is reserved for the batch summary report")
     if not isinstance(row.get("label"), str) or not row["label"].strip():
         raise Refusal(f"{key}: label must be a non-empty string")
     if not _bare_file_name(row.get("file")):
@@ -213,7 +226,12 @@ def _validate_title(index, row, entries):
     if not isinstance(checkpoint, str) or not checkpoint.strip() or len(checkpoint) > 500:
         raise Refusal(f"{key}: checkpoint must be a non-empty string of at most 500 characters")
     categories = row.get("categories")
-    if not isinstance(categories, list) or len(set(categories)) != len(categories):
+    if not isinstance(categories, list):
+        raise Refusal(f"{key}: categories must be a list of unique values")
+    for category in categories:
+        if not isinstance(category, str):
+            raise Refusal(f"{key}: each category must be a string")
+    if len(set(categories)) != len(categories):
         raise Refusal(f"{key}: categories must be a list of unique values")
     for category in categories:
         if category not in CATEGORIES:
@@ -233,8 +251,8 @@ def load_batch(path, catalog_path):
     if document.get("schema") != SCHEMA:
         raise Refusal(f"{path}: schema is not {SCHEMA}")
     batch = document.get("batch")
-    if not isinstance(batch, str) or not batch.strip():
-        raise Refusal(f"{path}: batch must be a non-empty string")
+    if not isinstance(batch, str) or not BATCH_PATTERN.fullmatch(batch):
+        raise Refusal(f"{path}: batch must match [a-z0-9-]+")
     titles = document.get("titles")
     if not isinstance(titles, list) or not titles:
         raise Refusal(f"{path}: manifest has no titles")
@@ -383,20 +401,30 @@ def _validate_owner_build(build):
     _refuse_private_strings(build, "owner build")
 
 
-def _validate_owner_run(key, run):
+def _validate_owner_run(key, run, build_digest):
     date = run.get("date")
     if not isinstance(date, str) or not DATE_PATTERN.fullmatch(date):
         raise Refusal(f"{key}: owner run date must be an ISO date")
     digest = run.get("build_digest")
     if not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest):
         raise Refusal(f"{key}: owner run build_digest must be a 64-digit lowercase SHA-256")
+    if digest != build_digest:
+        raise Refusal(
+            f"{key}: owner run build_digest does not match the owner build core_sha256")
     if not _generic_route(run.get("host_route")):
         raise Refusal(f"{key}: owner run host_route must be a generic, non-empty description")
     result = run.get("result")
     if result not in OWNER_RESULTS:
         raise Refusal(f"{key}: owner run result must be verified, failed or not_reached")
-    if not isinstance(run.get("checkpoint_reached"), bool):
+    reached = run.get("checkpoint_reached")
+    if not isinstance(reached, bool):
         raise Refusal(f"{key}: owner run checkpoint_reached must be a boolean")
+    # A verified result is a claim that the checkpoint was reached. Refuse the
+    # contradiction rather than let it count as owner-verified.
+    if result == "verified" and reached is not True:
+        raise Refusal(f"{key}: a verified run must have checkpoint_reached true")
+    if result == "not_reached" and reached is not False:
+        raise Refusal(f"{key}: a not_reached run must have checkpoint_reached false")
     observed = run.get("observed")
     if not isinstance(observed, str) or not observed.strip() or len(observed) > MAX_OBSERVED_CHARS:
         raise Refusal(
@@ -450,6 +478,7 @@ def validate_owner(document, batch):
         _refuse_private_strings(document, "owner")
         return document
     _validate_owner_build(document.get("build"))
+    build_digest = document["build"]["core_sha256"]
     if not _generic_route(document.get("host_route")):
         raise Refusal("owner: host_route must be a generic, non-empty description")
     expected = {row["key"] for row in batch["titles"]}
@@ -468,7 +497,7 @@ def validate_owner(document, batch):
         if key in seen:
             raise Refusal(f"{key}: duplicate owner run")
         seen.add(key)
-        _validate_owner_run(key, run)
+        _validate_owner_run(key, run, build_digest)
     for key in sorted(expected - seen):
         raise Refusal(f"{key}: a complete owner file needs one run per manifest title")
     return document
@@ -479,7 +508,8 @@ def compute_claims(catalog, batch, owner):
 
     Admitted, boot-checked, structural-only and owner-verified are different
     claims. There is deliberately no blended supported, playable or work total.
-    Only a run whose result is ``verified`` counts as owner-verified.
+    Only a run whose result is ``verified`` and whose checkpoint was reached
+    counts as owner-verified.
     """
     entries = catalog.get("entries") if isinstance(catalog, dict) else None
     if not isinstance(entries, list):
@@ -507,7 +537,10 @@ def compute_claims(catalog, batch, owner):
     for run in runs:
         if not isinstance(run, dict):
             raise Refusal("owner: run is not an object")
-        if run.get("result") == "verified":
+        # A verified result only counts when the run also records that its
+        # checkpoint was reached. validate_owner refuses the contradiction, and
+        # this guard keeps a caller that skips validation from counting it.
+        if run.get("result") == "verified" and run.get("checkpoint_reached") is True:
             owner_verified_count += 1
             key = run.get("key")
             if isinstance(key, str):
