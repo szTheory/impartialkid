@@ -66,6 +66,7 @@ static int static_helpers_are_live(void)
 static int standard_sweep(unsigned expected_standard)
 {
     size_t i;
+    size_t count;
     char message[160];
 
     if (IK_CF_STANDARD_CART_COUNT != expected_standard) {
@@ -74,7 +75,8 @@ static int standard_sweep(unsigned expected_standard)
                  expected_standard);
         return fail(message);
     }
-    for (i = 0u; i < IK_CF_STANDARD_CART_COUNT; ++i) {
+    count = IK_CF_STANDARD_CART_COUNT;
+    for (i = 0u; i < count; ++i) {
         const ik_cf_identity *entry = &ik_cf_standard_carts[i];
         if (entry->board != IK_CF_BOARD_ROM_ONLY) {
             snprintf(message, sizeof(message),
@@ -100,6 +102,7 @@ static int standard_sweep(unsigned expected_standard)
 static int nonstandard_sweep(unsigned expected_nonstandard)
 {
     size_t i;
+    size_t count;
     char message[160];
 
     if (IK_CF_NONSTANDARD_CART_COUNT != expected_nonstandard) {
@@ -108,7 +111,8 @@ static int nonstandard_sweep(unsigned expected_nonstandard)
                  expected_nonstandard);
         return fail(message);
     }
-    for (i = 0u; i < IK_CF_NONSTANDARD_CART_COUNT; ++i) {
+    count = IK_CF_NONSTANDARD_CART_COUNT;
+    for (i = 0u; i < count; ++i) {
         const ik_cf_identity *entry = &ik_cf_nonstandard_carts[i];
         const char *reason =
             ik_cf_identity_board_reason(entry->size, entry->crc32);
