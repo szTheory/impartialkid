@@ -120,9 +120,9 @@ SHA-256 is a required argument with no default.
 per title plus `report-summary.json`. A calibrated row asserts its bounds and may
 print `pass`. A structural row is an observation: it prints `structural-only`
 and is counted separately, never as a pass. `--title` filters one row.
-`--observe` records measurements without asserting the bounds. `--frames` is
-single-title observe-only and cannot be combined with `--batch`, because the
-manifest owns the frame budget. `--report` picks the report directory. Reports
+`--observe` records measurements without asserting the bounds. `--frames` needs
+`--observe` and a single `--title`, and cannot be combined with `--batch`,
+because the manifest owns the frame budget. `--report` picks the report directory. Reports
 go under `.local/retail-boot/retail-checks/` and hold measurements only, never
 media bytes or pictures. The script loads the Linux x86-64 core natively, so run
 it on a Linux x86-64 host or in a Linux container, not on macOS.

@@ -174,12 +174,25 @@ def evaluate(observed, bounds):
     if not observed["repeat_equal"]:
         found.append("repeat launch: two cold launches produced different frames")
     if bounds["response_required"]:
-        response = observed["response_frames"]
-        if response is None:
-            found.append("input response: the press changed no frame")
-        elif response > bounds["max_response_frames"]:
-            found.append(f"input response {response} frames after the press exceeds "
-                         f"{bounds['max_response_frames']}")
+        if observed.get("response_before_press"):
+            found.append("input response: the pressed run differs before the press frame")
+        else:
+            response = observed["response_frames"]
+            if response is None:
+                found.append("input response: the press changed no frame")
+            elif response > bounds["max_response_frames"]:
+                found.append(f"input response {response} frames after the press exceeds "
+                             f"{bounds['max_response_frames']}")
+    # The pressed run is the one the harness exists to validate. A pressed run
+    # that stops early (or for another reason) cannot stand in for the control.
+    pressed_frames = observed.get("pressed_frames_completed")
+    if pressed_frames is not None and pressed_frames != observed["frames_completed"]:
+        found.append(f"input run frames completed {pressed_frames}; "
+                     f"expected {observed['frames_completed']}")
+    pressed_stop = observed.get("pressed_stop_reason")
+    if pressed_stop is not None and pressed_stop != observed["stop_reason"]:
+        found.append(f"input run stop reason {pressed_stop}; "
+                     f"expected {observed['stop_reason']}")
     return found
 
 
@@ -190,23 +203,33 @@ def observe(core, images, press, frames):
     digests the trace route reported for each run.
     """
     pattern, press_frame, hold = press
-    inputs = {press_frame: pattern, press_frame + hold: (0, 0, 0)}
+    # A zero-length hold must not overwrite its own press with a release at the
+    # same frame: the release only means something after a real hold.
+    inputs = {press_frame: pattern}
+    if hold > 0:
+        inputs[press_frame + hold] = (0, 0, 0)
     control_a, frames_a = TRACE.trace(core, images, frames, None)
     control_b, frames_b = TRACE.trace(core, images, frames, None)
     pressed, frames_p = TRACE.trace(core, images, frames, None, inputs=inputs)
     digests = [report["core_sha256"] for report in (control_a, control_b, pressed)]
     fetch = control_a["first_cart_fetch"]
     stop = control_a["stop"] or {}
+    pressed_stop = pressed["stop"] or {}
     response = TRACE.compare_frames(frames_p, frames_a)["first_video_difference"]
+    # A difference before the press frame cannot be the press's response.
+    before_press = response is not None and response < press_frame
     observed = {
         "frames_completed": control_a["frames"],
         "stop_reason": stop.get("reason"),
+        "pressed_frames_completed": pressed["frames"],
+        "pressed_stop_reason": pressed_stop.get("reason"),
         "first_cart_fetch_frame": fetch["frame"] if fetch else None,
         "first_cart_fetch_address": int(fetch["address"], 16) if fetch else None,
         "first_mixed_frame": control_a["first_mixed_frame"],
         "repeat_equal": frames_a == frames_b,
         "response_frame": response,
-        "response_frames": None if response is None else response - press_frame,
+        "response_frames": None if response is None or before_press else response - press_frame,
+        "response_before_press": before_press,
     }
     return observed, digests
 
@@ -320,6 +343,8 @@ def parse(argv):
     if options.frames is not None:
         if not options.observe:
             raise UsageError("--frames is accepted only with --observe")
+        if options.title == "all":
+            raise UsageError("--frames needs a single --title")
         if not MIN_FRAMES <= options.frames <= MAX_FRAMES:
             raise UsageError("--frames must be between 1 and 600")
     media = options.media or CHECKOUT_ROOT / ".local" / "deck-retail-comparison"
@@ -351,13 +376,17 @@ def run_title(core, options, name, title, images, pin):
         raise Refusal(f"native boot failed: {error}") from None
     if any(digest != pin for digest in digests):
         raise Refusal("the core changed during the run")
+    complete = (
+        observed["frames_completed"] == frames and observed["stop_reason"] == "frame"
+        and observed["pressed_frames_completed"] == frames
+        and observed["pressed_stop_reason"] == "frame")
     if status == "structural":
-        if observed["frames_completed"] != frames or observed["stop_reason"] != "frame":
+        if not complete:
             raise Refusal(f"{title['label']} did not complete {frames} frames")
         violations = []
         result = "structural-only"
     elif options.observe:
-        if observed["frames_completed"] != frames or observed["stop_reason"] != "frame":
+        if not complete:
             raise Refusal(f"{title['label']} did not complete {frames} frames")
         violations = []
         result = "observed"

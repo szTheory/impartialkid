@@ -377,6 +377,8 @@ class RunThroughTests(unittest.TestCase):
                 observed = {
                     "frames_completed": frames,
                     "stop_reason": "frame",
+                    "pressed_frames_completed": frames,
+                    "pressed_stop_reason": "frame",
                     "first_cart_fetch_frame": 1,
                     "first_cart_fetch_address": 0x0802,
                     "first_mixed_frame": mixed_frame,
@@ -488,6 +490,7 @@ class RunThroughTests(unittest.TestCase):
             "frames too low": base + ["--observe", "--frames", "0"],
             "frames too high": base + ["--observe", "--frames", "601"],
             "frames without observe": base + ["--frames", "5"],
+            "frames with all titles": base + ["--observe", "--frames", "5"],
             "report outside": base + ["--report", str(outside)],
             "report traversal": base + ["--report", str(workspace.root / ".local" / ".." / "x")],
         }
@@ -534,6 +537,48 @@ class RunThroughTests(unittest.TestCase):
             code, _, err = workspace.run(title="videocart-1")
         self.assertEqual(code, 1)
         self.assertIn("repeat launch", err)
+
+    def test_a_pre_press_difference_is_not_accepted_as_an_input_response(self):
+        workspace = Workspace(self)
+        original = CHECK.TRACE.trace
+
+        def early(*args, **kwargs):
+            report, frames = original(*args, **kwargs)
+            if kwargs.get("inputs") is not None:
+                # Force the pressed run to differ from the very first frame,
+                # before the press frame.
+                frames = [(0, 0, "pressed-early")] + list(frames[1:])
+            return report, frames
+        with mock.patch.object(CHECK.TRACE, "trace", early):
+            code, _, err = workspace.run(title="videocart-1")
+        self.assertEqual(code, 1)
+        self.assertIn("input response", err)
+        self.assertIn("before the press", err)
+
+    def test_an_early_pressed_stop_is_a_violation(self):
+        workspace = Workspace(self)
+        original = CHECK.TRACE.trace
+
+        def stopped(*args, **kwargs):
+            report, frames = original(*args, **kwargs)
+            if kwargs.get("inputs") is not None:
+                report = {**report, "frames": report["frames"] - 2,
+                          "stop": {**(report["stop"] or {}), "reason": "budget"}}
+                frames = frames[:-2]
+            return report, frames
+        with mock.patch.object(CHECK.TRACE, "trace", stopped):
+            code, _, err = workspace.run(title="videocart-1")
+        self.assertEqual(code, 1)
+        self.assertIn("input run", err)
+
+    def test_a_zero_length_hold_still_delivers_the_press(self):
+        workspace = Workspace(self)
+        for title in workspace.titles.values():
+            title["bounds"].update(press_hold=0, response_required=False)
+        code, out, err = workspace.run(title="videocart-1")
+        self.assertEqual((code, err), (0, ""), out)
+        measured = json.loads(workspace.report_files()[0].read_text())["measured"]
+        self.assertEqual(measured["response_frame"], GEN_PRESS_FRAME)
 
     def test_input_response_is_measured_and_delivery_off_violates_the_bound(self):
         workspace = Workspace(self)
@@ -635,6 +680,12 @@ class BatchTests(unittest.TestCase):
                 lambda rows: [row.update(categories=[]) for row in rows]), "videocart-2"),
             "file traversal": (mutated(
                 lambda rows: rows[0].update(file="../escape.bin")), "videocart-1"),
+            "zero press hold": (mutated(
+                lambda rows: rows[0]["bounds"].update(press_hold=0)), "press_hold"),
+            "reserved summary key": (mutated(
+                lambda rows: rows[0].update(key="summary")), "summary"),
+            "unhashable category": (mutated(
+                lambda rows: rows[0].update(categories=[{}])), "category"),
         }
         for name, (manifest, token) in cases.items():
             with self.subTest(name):
