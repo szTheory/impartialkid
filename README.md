@@ -43,6 +43,8 @@ Owner-verified: 3 titles for build f5edd1d7.
 | Pro Football (`pro-football`) | 4096 | `a1ae99be` | yes | calibrated (build 71e2e669) | not reached 2026-12-18 |
 <!-- END GENERATED: channel-f-replay-evidence -->
 
+These playability results are for build `f5edd1d7` on 2026-12-18 and 2026-12-19 through Steam Deck, RetroArch Flatpak and ES-DE Gaming Mode; the named checkpoint for each verified title is recorded in `catalog/replay-batch-1.json` (Videocart 2: the two-tank scene; Videocart 1: the grid and placing an X; Video Whizball: the GAME 14 court and the score changing to 11), and Pro Football was not reached.
+
 Save states and rewind work through the core. A slot saved during play loads
 back within the session and after relaunching RetroArch, and rewind steps back
 through play. Run-ahead is unavailable. State files can hold picture and video

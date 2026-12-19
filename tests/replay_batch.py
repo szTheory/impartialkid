@@ -31,6 +31,19 @@ RENDERER = ROOT / "tools" / "render-replay-evidence.py"
 SCHEMA = "impartialkid-replay-batch-v1"
 OWNER_SCHEMA = "impartialkid-owner-batch-v1"
 
+# The generated region renders the build digest and per-title dates but not the
+# host route or the manifest checkpoint. A fixed sentence beside each region
+# scopes the playability results without the renderer managing the text.
+SCOPE_SENTENCE = (
+    "These playability results are for build `f5edd1d7` on 2026-12-18 and "
+    "2026-12-19 through Steam Deck, RetroArch Flatpak and ES-DE Gaming Mode; "
+    "the named checkpoint for each verified title is recorded in "
+    "`catalog/replay-batch-1.json` (Videocart 2: the two-tank scene; "
+    "Videocart 1: the grid and placing an X; Video Whizball: the GAME 14 "
+    "court and the score changing to 11), and Pro Football was not reached."
+)
+END_MARKER = "<!-- END GENERATED: channel-f-replay-evidence -->"
+
 
 def load_tool(filename, name):
     """Load a tool by path, registering the module before executing it."""
@@ -521,6 +534,30 @@ class RendererTests(unittest.TestCase):
             timeout=120,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
+
+
+class ScopeSentenceTests(unittest.TestCase):
+    """The playability scope sentence must stay beside each generated region."""
+
+    FILES = (ROOT / "README.md", ROOT / "docs" / "channel-f-ntsc.md")
+
+    def test_the_scope_sentence_follows_each_generated_region(self):
+        for path in self.FILES:
+            with self.subTest(path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(text.count(SCOPE_SENTENCE), 1)
+                self.assertEqual(text.count(END_MARKER), 1)
+                after = text.split(END_MARKER, 1)[1].lstrip()
+                self.assertTrue(after.startswith(SCOPE_SENTENCE),
+                                f"{path.name}: the scope sentence must immediately follow the region")
+
+    def test_the_scope_sentence_names_build_route_and_manifest(self):
+        for path in self.FILES:
+            with self.subTest(path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("f5edd1d7", text)
+                self.assertIn("Steam Deck, RetroArch Flatpak and ES-DE Gaming Mode", text)
+                self.assertIn("catalog/replay-batch-1.json", text)
 
 
 if __name__ == "__main__":
