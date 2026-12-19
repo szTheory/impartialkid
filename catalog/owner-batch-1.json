@@ -25,12 +25,12 @@
     },
     {
       "build_digest": "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754",
-      "checkpoint_reached": false,
-      "date": "2026-12-18",
+      "checkpoint_reached": true,
+      "date": "2026-12-19",
       "host_route": "Steam Deck, RetroArch Flatpak, ES-DE Gaming Mode",
       "key": "video-whizball",
-      "observed": "The red GAME 14 court appeared; repeated A presses left it at GAME 14. The settings transition was not observed.",
-      "result": "not_reached"
+      "observed": "GAME 14 reached; physical Xbox B (RetroPad A/pull) did nothing; two quick physical Xbox A (RetroPad B/push) presses changed the display to SCORE 11. Whether one press suffices was unclear live.",
+      "result": "verified"
     },
     {
       "build_digest": "f5edd1d766b4c8f47ea2f188de712d142605110803cb8b38dc2c3bbf4f2c1754",

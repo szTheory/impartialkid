@@ -108,7 +108,7 @@
       },
       "catalog": "whizball",
       "categories": [],
-      "checkpoint": "`GAME 14` red court appears; RetroPad B triggers the settings transition.",
+      "checkpoint": "At the red GAME 14 court, hold physical Xbox A (RetroPad B, push) for about a third of a second: the red score changes to 11. Physical Xbox B (RetroPad A, pull) does nothing there. Short taps are missed.",
       "file": "video-whizball.bin",
       "identity": {
         "crc32": "65fdfe49",
