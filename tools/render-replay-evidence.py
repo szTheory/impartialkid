@@ -70,6 +70,12 @@ MANIFEST = load_manifest_tool()
 def escape_cell(text):
     if not isinstance(text, str):
         raise Refusal(f"{text!r}: evidence cell text must be a string")
+    # A rendered value must never carry a marker pair or an HTML comment that
+    # could open, close or hide the generated region.
+    if (BEGIN_MARKER in text or END_MARKER in text
+            or "<!--" in text or "-->" in text):
+        raise Refusal(
+            f"{text!r}: refusing to emit generated-region marker or comment text")
     return (
         text.replace("\\", "\\\\")
         .replace("|", "\\|")
@@ -110,6 +116,9 @@ def owner_label(run):
     result = run["result"]
     date = run["date"]
     if result == "verified":
+        if run.get("checkpoint_reached") is not True:
+            raise Refusal(
+                f"{run.get('key', 'owner')}: a verified run must have checkpoint_reached true")
         return f"verified {date}"
     if result == "failed":
         return f"failed {date}"
@@ -119,7 +128,10 @@ def owner_label(run):
 def render_region(catalog, batch, owner):
     """Render the generated evidence body, with no blended total."""
     claims = MANIFEST.compute_claims(catalog, batch, owner)
-    batch_name = batch["batch"].replace("-", " ")
+    batch_id = batch.get("batch") if isinstance(batch, dict) else None
+    if not isinstance(batch_id, str) or not KEY_PATTERN.fullmatch(batch_id):
+        raise Refusal(f"{batch_id!r}: refusing to emit an unsafe batch id")
+    batch_name = batch_id.replace("-", " ")
     lines = [
         f"Admitted: {claims['admitted_count']} standard ROM-only identities.",
         f"Boot-checked: {claims['boot_checked_count']} titles in {batch_name}.",
@@ -151,9 +163,13 @@ def render_region(catalog, batch, owner):
         admitted = "yes" if row["admitted"] else "no"
         lines.append(
             f"| {escape_cell(row['label'])} (`{key}`) | {row['size']} | `{crc}` | "
-            f"{admitted} | {boot_label(title)} | {owner_label(runs.get(key))} |"
+            f"{admitted} | {escape_cell(boot_label(title))} | "
+            f"{escape_cell(owner_label(runs.get(key)))} |"
         )
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    if BEGIN_MARKER in body or END_MARKER in body:
+        raise Refusal("refusing to emit a generated region that contains a marker")
+    return body
 
 
 def replace_region(text, body, begin=BEGIN_MARKER, end=END_MARKER):
