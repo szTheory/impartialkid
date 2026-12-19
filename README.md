@@ -26,8 +26,8 @@ an owner-verified row is playable.
 
 The counts are published as three separate claims. The catalog admits 35
 standard ROM-only identities. The batch harness boot-checks 4 titles in batch 1.
-The owner-verified count comes from the generated region below and starts at
-zero while batch 1 is pending. The region records the four-title replay set; the
+Batch 1 records 3 owner-verified titles and 1 title not reached, as the generated
+region below shows. The region records the four-title replay set; the
 [media policy](docs/channel-f-ntsc.md#replay-evidence) carries the same table.
 
 <!-- BEGIN GENERATED: channel-f-replay-evidence -->

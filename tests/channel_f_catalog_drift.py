@@ -378,6 +378,15 @@ class CatalogDriftTest(unittest.TestCase):
         self.assertIn(
             "35 standard ROM-only identities", texts["README.md"], "README.md"
         )
+        # The prose must agree with the generated owner-verified count, so a
+        # completed batch cannot be described as still pending.
+        owner_count = re.search(r"Owner-verified: (\d+) titles", texts["README.md"])
+        self.assertIsNotNone(owner_count, "README.md")
+        self.assertIn(
+            f"{owner_count.group(1)} owner-verified titles",
+            texts["README.md"],
+            "README.md prose disagrees with the generated owner-verified count",
+        )
         self.assertIn(
             "35 standard ROM-only identities",
             texts["docs/steam-deck.md"],
